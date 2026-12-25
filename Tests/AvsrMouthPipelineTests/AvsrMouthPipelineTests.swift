@@ -625,3 +625,20 @@ func pipelineEndToEndPoseGatingAndRingBuffer() throws {
     #expect(window[0].tensor88x88.count == 7744)
     #expect(window[0].roi96x96Gray.count == 9216)
 }
+
+@Test("MediaPipeLandmarkDetector loads dynamic frameworks and runs inference without -ObjC")
+func mediaPipeRuntimeInference() throws {
+    let packageRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let modelURL = packageRoot.appendingPathComponent("models/face_landmarker.task")
+    guard FileManager.default.fileExists(atPath: modelURL.path) else {
+        return
+    }
+
+    let detector = try MediaPipeLandmarkDetector(modelPath: modelURL.path)
+    let rgba = [UInt8](repeating: 128, count: 640 * 480 * 4)
+    let output = try detector.detect(rgbaData: rgba, width: 640, height: 480, timestampMs: 0)
+    #expect(output.landmarks.isEmpty)
+}

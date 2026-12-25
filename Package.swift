@@ -1,40 +1,6 @@
 // swift-tools-version: 6.0
 
-import Foundation
 import PackageDescription
-
-let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
-let rsLibDir = "\(packageDir)/Vendor/librealsense/lib"
-let cvLibDir = "\(packageDir)/Vendor/opencv/lib"
-
-let relativeRpaths: [String] = [
-    "@executable_path/../Frameworks",
-    "@executable_path/../../Vendor/librealsense/lib",
-    "@executable_path/../../Vendor/opencv/lib",
-    "@executable_path/../../../../Vendor/librealsense/lib",
-    "@executable_path/../../../../Vendor/opencv/lib",
-    "@loader_path/../../../../../../../Vendor/librealsense/lib",
-    "@loader_path/../../../../../../../Vendor/opencv/lib",
-]
-
-func rpathFlags() -> [String] {
-    relativeRpaths.flatMap { ["-Xlinker", "-rpath", "-Xlinker", $0] }
-}
-
-let openCvCxxSettings: [CXXSetting] = [
-    .headerSearchPath("../../Vendor/opencv/include/opencv4"),
-    .unsafeFlags(["-std=c++20"]),
-]
-
-func openCvLinkerSettings(
-    extraLibraries: [String] = [],
-    extraFrameworks: [String] = []
-) -> [LinkerSetting] {
-    let baseLibs = ["opencv_core", "opencv_imgproc"] + extraLibraries + ["c++"]
-    return [.unsafeFlags(["-L\(cvLibDir)"])]
-        + baseLibs.map { .linkedLibrary($0) }
-        + extraFrameworks.map { .linkedFramework($0) }
-}
 
 let package = Package(
     name: "D435AvsrSpike",
@@ -46,6 +12,31 @@ let package = Package(
         .executable(name: "D435AvsrSpike", targets: ["D435AvsrSpike"]),
     ],
     targets: [
+        // Bundled macOS arm64 native frameworks (self-contained, no local Vendor/ or Homebrew paths)
+        .binaryTarget(
+            name: "LibUSB",
+            path: "Frameworks/LibUSB.xcframework"
+        ),
+        .binaryTarget(
+            name: "librealsense2",
+            path: "Frameworks/librealsense2.xcframework"
+        ),
+        .binaryTarget(
+            name: "opencv2",
+            path: "Frameworks/opencv2.xcframework"
+        ),
+        .binaryTarget(
+            name: "OpenCVImgProc",
+            path: "Frameworks/OpenCVImgProc.xcframework"
+        ),
+        .binaryTarget(
+            name: "OpenCVImgCodecs",
+            path: "Frameworks/OpenCVImgCodecs.xcframework"
+        ),
+        .binaryTarget(
+            name: "OpenCVHighGUI",
+            path: "Frameworks/OpenCVHighGUI.xcframework"
+        ),
         // Official Google MediaPipe Tasks Vision 1.5.0 binary xcframeworks
         .binaryTarget(
             name: "MediaPipeTasksCommonBinary",
@@ -75,24 +66,27 @@ let package = Package(
         // Pure geometry, slab-masking, rigid plane fitting, 3D homography, and tensor normalization (no GUI, no RealSense)
         .target(
             name: "CAvsrMouthMath",
+            dependencies: [
+                "opencv2",
+                "OpenCVImgProc",
+            ],
             path: "Sources/CAvsrMouthMath",
             publicHeadersPath: "include",
-            cxxSettings: openCvCxxSettings,
-            linkerSettings: openCvLinkerSettings(extraLibraries: ["opencv_calib3d"])
+            linkerSettings: [
+                .linkedLibrary("c++"),
+            ]
         ),
         // Headless RealSense D435i capture + C++ slab-gated RGBA preparation (no HighGUI)
         .target(
             name: "CRSCapture",
-            dependencies: ["CAvsrMouthMath"],
+            dependencies: [
+                "CAvsrMouthMath",
+                "librealsense2",
+                "LibUSB",
+            ],
             path: "Sources/CRSCapture",
             publicHeadersPath: "include",
-            cxxSettings: [
-                .headerSearchPath("../../Vendor/librealsense/include"),
-                .unsafeFlags(["-std=c++20"]),
-            ],
             linkerSettings: [
-                .unsafeFlags(["-L\(rsLibDir)"]),
-                .linkedLibrary("realsense2"),
                 .linkedLibrary("c++"),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("IOKit"),
@@ -101,14 +95,19 @@ let package = Package(
         // Optional OpenCV HighGUI diagnostic preview renderer (used only by D435AvsrSpike)
         .target(
             name: "CRSPreviewUI",
-            dependencies: ["CAvsrMouthMath"],
+            dependencies: [
+                "CAvsrMouthMath",
+                "opencv2",
+                "OpenCVImgProc",
+                "OpenCVImgCodecs",
+                "OpenCVHighGUI",
+            ],
             path: "Sources/CRSPreviewUI",
             publicHeadersPath: "include",
-            cxxSettings: openCvCxxSettings,
-            linkerSettings: openCvLinkerSettings(
-                extraLibraries: ["opencv_imgcodecs", "opencv_highgui"],
-                extraFrameworks: ["Cocoa"]
-            )
+            linkerSettings: [
+                .linkedLibrary("c++"),
+                .linkedFramework("Cocoa"),
+            ]
         ),
         // Reusable headless AVSR mouth-tracking library
         .target(
@@ -133,7 +132,6 @@ let package = Package(
                 .linkedFramework("CoreMedia"),
                 .linkedFramework("Foundation"),
                 .linkedLibrary("c++"),
-                .unsafeFlags(["-Xlinker", "-ObjC"]),
             ]
         ),
         // Thin optional preview / headless CLI consumer
@@ -143,10 +141,7 @@ let package = Package(
                 "AvsrMouthPipeline",
                 "CRSPreviewUI",
             ],
-            path: "Sources/D435AvsrSpike",
-            linkerSettings: [
-                .unsafeFlags(["-Xlinker", "-ObjC"] + rpathFlags()),
-            ]
+            path: "Sources/D435AvsrSpike"
         ),
         .testTarget(
             name: "AvsrMouthPipelineTests",
@@ -154,10 +149,8 @@ let package = Package(
                 "AvsrMouthPipeline",
                 "CAvsrMouthMath",
             ],
-            path: "Tests/AvsrMouthPipelineTests",
-            linkerSettings: [
-                .unsafeFlags(["-Xlinker", "-ObjC"] + rpathFlags()),
-            ]
+            path: "Tests/AvsrMouthPipelineTests"
         ),
-    ]
+    ],
+    cxxLanguageStandard: .cxx20
 )
