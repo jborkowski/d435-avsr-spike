@@ -1,0 +1,55 @@
+#ifndef USBTransportDriver_iig
+#define USBTransportDriver_iig
+
+#include <DriverKit/IOService.iig>
+#include <USBDriverKit/IOUSBHostPipe.iig>
+#include <USBDriverKit/IOUSBHostDevice.iig>
+#include "USBDriverProtocol.h"
+
+class USBTransportUserClient;
+
+class USBTransportDriver : public IOService
+{
+public:
+    virtual bool init() override;
+    virtual void free() override;
+    virtual kern_return_t Start(IOService *provider) override;
+    virtual kern_return_t Stop(IOService *provider) override QUEUENAME(USBTransportIOQueue);
+    virtual kern_return_t SetPowerState(uint32_t powerFlags) override QUEUENAME(USBTransportIOQueue);
+    virtual kern_return_t NewUserClient(uint32_t type, IOUserClient **userClient) override;
+
+    virtual void StreamIOComplete(OSAction *action, IOReturn status, uint32_t actualByteCount,
+                                  uint64_t completionTimestamp)
+        TYPE(IOUSBHostPipe::CompleteAsyncIO) QUEUENAME(USBTransportIOQueue);
+
+    kern_return_t AcquireSession(USBTransportUserClient *client) LOCALONLY;
+    kern_return_t ReleaseSession(uint64_t ownerId) LOCALONLY;
+    void ForceReleaseSession(uint64_t ownerId) LOCALONLY;
+    bool IsSessionOwner(uint64_t ownerId) LOCALONLY;
+    kern_return_t GetDeviceInfo(USBDriverDeviceInfo *outInfo) LOCALONLY;
+    kern_return_t GetDescriptors(uint8_t *outBuf, uint32_t capacity, uint32_t *outBytesWritten) LOCALONLY;
+    virtual void ControlComplete(OSAction *action, IOReturn status, uint32_t bytesTransferred)
+        TYPE(IOUSBHostDevice::CompleteAsyncDeviceRequest) QUEUENAME(USBTransportIOQueue);
+    kern_return_t SubmitControlTransfer(const USBDriverControlRequest *req,
+        const uint8_t *outPayload, uint32_t outPayloadLen) LOCALONLY;
+    kern_return_t PeekControlResult(USBDriverControlResult *result) LOCALONLY;
+    void AcknowledgeControlResult() LOCALONLY;
+    kern_return_t CancelControlTransfer(uint64_t token) LOCALONLY;
+    kern_return_t ConfigureStream(const USBDriverStreamConfig *cfg) LOCALONLY;
+    kern_return_t StartStream(uint32_t streamIndex, uint64_t *generation) LOCALONLY;
+    kern_return_t StopStream(uint32_t streamIndex) LOCALONLY;
+    kern_return_t ResetPipe(uint32_t streamIndex) LOCALONLY;
+    kern_return_t GetStreamStats(uint32_t streamIndex, USBDriverStreamStats *outStats) LOCALONLY;
+    kern_return_t CopyStreamRingMemory(uint32_t streamIndex, IOMemoryDescriptor **memory) LOCALONLY;
+
+private:
+    kern_return_t StopAllStreams() LOCALONLY;
+    kern_return_t DrainControl() LOCALONLY;
+    kern_return_t DrainStream(uint32_t index, bool suspend) LOCALONLY;
+    kern_return_t FillPipeline(uint32_t index) LOCALONLY;
+    void FailStream(uint32_t index, IOReturn status) LOCALONLY;
+    kern_return_t FinishStop(IOService *provider) LOCALONLY;
+    void CloseTransport(IOReturn reason) LOCALONLY;
+};
+
+#endif

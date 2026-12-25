@@ -4,3 +4,11 @@ Vendor/librealsense/
 Vendor/opencv/
 *.png
 .DS_Store
+DriverKit/build/
+tools/dext-orchestrator/logs/
+tools/dext-orchestrator/state.json
+.tmp/
+Vendor/librealsense
+Vendor/opencv
+__pycache__/
+*.pyc

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.d435avsr.usbhost.driver</string>
+    <key>CFBundleExecutable</key>
+    <string>com.d435avsr.usbhost.driver</string>
+    <key>CFBundleName</key>
+    <string>USBTransportDriver</string>
+    <key>CFBundlePackageType</key>
+    <string>DEXT</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>DriverKit</string>
+    </array>
+    <key>OSBundleUsageDescription</key>
+    <string>Provides user-space USB transport access for the configured USB device.</string>
+    <key>IOKitPersonalities</key>
+    <dict>
+        <key>D435iUSBTransport</key>
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>com.d435avsr.usbhost.driver</string>
+            <key>IOClass</key>
+            <string>IOUserService</string>
+            <key>IOProviderClass</key>
+            <string>IOUSBHostDevice</string>
+            <key>IOUserClass</key>
+            <string>USBTransportDriver</string>
+            <key>IOUserServerName</key>
+            <string>com.d435avsr.usbhost.driver</string>
+            <key>IOUserClientClass</key>
+            <string>USBTransportUserClient</string>
+            <key>UserClientProperties</key>
+            <dict>
+                <key>IOClass</key>
+                <string>IOUserUserClient</string>
+                <key>IOUserClass</key>
+                <string>USBTransportUserClient</string>
+            </dict>
+            <key>idVendor</key>
+            <integer>32902</integer>
+            <key>idProduct</key>
+            <integer>2874</integer>
+            <key>IOProbeScore</key>
+            <integer>100000</integer>
+            <key>IOUserServerOneProcess</key>
+            <true/>
+        </dict>
+    </dict>
+</dict>
+</plist>
