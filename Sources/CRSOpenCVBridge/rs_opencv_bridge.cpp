@@ -41,6 +41,10 @@ constexpr int kMpMouthA = 61;
 constexpr int kMpMouthB = 291;
 constexpr int kMpNoseTip = 4;
 
+// MediaPipe FaceLandmarker outer & inner lip contours
+constexpr int kOuterLipIdx[] = {61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146};
+constexpr int kInnerLipIdx[] = {78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95};
+
 // Depth slab (meters) — comfortably above D435 848x480 MinZ (19.5 cm)
 constexpr float kSlabMinM = 0.25f;
 constexpr float kSlabMaxM = 0.75f;
@@ -185,6 +189,15 @@ RSCaptureHandle* rs_cv_create(
         if (h->depth_sensor.supports(RS2_OPTION_EMITTER_ENABLED)) {
             h->depth_sensor.set_option(RS2_OPTION_EMITTER_ENABLED, static_cast<float>(h->emitter_enabled));
         }
+
+        // Enable color auto-exposure / white balance so RGB isn't underexposed
+        try {
+            auto color_sensor = dev.first<rs2::color_sensor>();
+            if (color_sensor.supports(RS2_OPTION_ENABLE_AUTO_EXPOSURE))
+                color_sensor.set_option(RS2_OPTION_ENABLE_AUTO_EXPOSURE, 1.0f);
+            if (color_sensor.supports(RS2_OPTION_ENABLE_AUTO_WHITE_BALANCE))
+                color_sensor.set_option(RS2_OPTION_ENABLE_AUTO_WHITE_BALANCE, 1.0f);
+        } catch (const std::exception&) {}
 
         // Open motion sensor directly on the active device (no second rs2::pipeline!)
         try {
@@ -495,6 +508,24 @@ int rs_cv_process_and_show(
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(90, 235, 150), 1, cv::LINE_AA);
         }
 
+        // Draw bold outer & inner lip contours so tracked lips stand out unmistakably
+        if (num_landmarks > 415) {
+            std::vector<cv::Point> outer_pts, inner_pts;
+            outer_pts.reserve(sizeof(kOuterLipIdx) / sizeof(kOuterLipIdx[0]));
+            inner_pts.reserve(sizeof(kInnerLipIdx) / sizeof(kInnerLipIdx[0]));
+            for (int idx : kOuterLipIdx) {
+                cv::Point2f p = to_px(idx);
+                outer_pts.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+            }
+            for (int idx : kInnerLipIdx) {
+                cv::Point2f p = to_px(idx);
+                inner_pts.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+            }
+            cv::polylines(bgr, outer_pts, true, cv::Scalar(220, 60, 255), 3, cv::LINE_AA);
+            cv::polylines(bgr, inner_pts, true, cv::Scalar(255, 235, 0), 2, cv::LINE_AA);
+            cv::polylines(depth_vis, outer_pts, true, cv::Scalar(220, 60, 255), 2, cv::LINE_AA);
+        }
+
         // Draw optional full 478-pt mesh on color panel
         if (h->show_mesh) {
             for (int i = 0; i < num_landmarks; ++i) {
@@ -583,9 +614,10 @@ int rs_cv_process_and_show(
     cv::putText(canvas, "NATIVE SPIKE (ZERO PYTHON)", cv::Point(tx, 392),
                 cv::FONT_HERSHEY_SIMPLEX, 0.62, cv::Scalar(90, 235, 150), 2, cv::LINE_AA);
 
-    std::snprintf(line, sizeof(line), "FPS: %4.1f  |  Domain: %s  |  Emitter: %s",
-                  h->fps, domain_label(h->last_domain).c_str(), h->emitter_enabled ? "ON" : "OFF");
-    cv::putText(canvas, line, cv::Point(tx, 424), cv::FONT_HERSHEY_SIMPLEX, 0.50, cv::Scalar(230, 235, 240), 1, cv::LINE_AA);
+    std::snprintf(line, sizeof(line), "FPS:%4.1f | MP:%d pts | %s | Emit:%s",
+                  h->fps, num_landmarks, domain_label(h->last_domain).c_str(), h->emitter_enabled ? "ON" : "OFF");
+    cv::putText(canvas, line, cv::Point(tx, 424), cv::FONT_HERSHEY_SIMPLEX, 0.48,
+                num_landmarks > 0 ? cv::Scalar(230, 235, 240) : cv::Scalar(80, 140, 255), 1, cv::LINE_AA);
 
     if (have_roi && have_pose) {
         std::snprintf(line, sizeof(line), "Warp s=%.3f r=%+.1f | Gate:%s yaw=%+.0f pitch=%+.0f",

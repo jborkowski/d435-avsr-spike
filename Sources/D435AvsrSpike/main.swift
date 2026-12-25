@@ -1,4 +1,3 @@
-import CoreGraphics
 import CRSOpenCVBridge
 import Foundation
 import MediaPipeTasksCommon
@@ -21,13 +20,13 @@ private final class AtomicFlag: @unchecked Sendable {
 
 private let shouldQuit = AtomicFlag()
 
-private func makeCGImageFromRGB(
+private func fillRGBABuffer(
     rgbData: UnsafePointer<UInt8>,
     width: Int,
     height: Int,
     stride: Int,
     rgbaBuffer: inout [UInt8]
-) -> CGImage? {
+) {
     let needed = width * height * 4
     if rgbaBuffer.count != needed {
         rgbaBuffer = [UInt8](repeating: 255, count: needed)
@@ -48,22 +47,6 @@ private func makeCGImageFromRGB(
             }
         }
     }
-
-    let data = Data(rgbaBuffer)
-    guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-    return CGImage(
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bitsPerPixel: 32,
-        bytesPerRow: width * 4,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-        provider: provider,
-        decode: nil,
-        shouldInterpolate: false,
-        intent: .defaultIntent
-    )
 }
 
 @main
@@ -89,9 +72,9 @@ struct D435AvsrSpikeApp {
             baseOptions: baseOptions,
             runningMode: .video,
             numFaces: 1,
-            minFaceDetectionConfidence: 0.5,
-            minFacePresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
+            minFaceDetectionConfidence: 0.3,
+            minFacePresenceConfidence: 0.3,
+            minTrackingConfidence: 0.3,
             outputFaceBlendshapes: true,
             outputFacialTransformationMatrixes: false
         )
@@ -124,6 +107,7 @@ struct D435AvsrSpikeApp {
         var landmarkBuf = [RSLandmark2D]()
         var blendshapeBuf = [RSBlendshape]()
         var lastTimestampMs: Int = -1
+        var loggedFaceLock = false
         let startMono = DispatchTime.now().uptimeNanoseconds
 
         while !shouldQuit.get() {
@@ -149,17 +133,20 @@ struct D435AvsrSpikeApp {
             landmarkBuf.removeAll(keepingCapacity: true)
             blendshapeBuf.removeAll(keepingCapacity: true)
 
-            if let rgbPtr = frame.rgb_data,
-               let cgImage = makeCGImageFromRGB(
-                   rgbData: rgbPtr,
-                   width: Int(frame.width),
-                   height: Int(frame.height),
-                   stride: Int(frame.stride),
-                   rgbaBuffer: &rgbaBuffer
-               )
-            {
+            if let rgbPtr = frame.rgb_data {
+                fillRGBABuffer(
+                    rgbData: rgbPtr,
+                    width: Int(frame.width),
+                    height: Int(frame.height),
+                    stride: Int(frame.stride),
+                    rgbaBuffer: &rgbaBuffer
+                )
                 do {
-                    let mpImage = try MPImage(cgImage: cgImage)
+                    let mpImage = try MPImage(
+                        rgbaData: rgbaBuffer,
+                        width: Int(frame.width),
+                        height: Int(frame.height)
+                    )
                     let result = try landmarker.detect(videoFrame: mpImage, timestampInMilliseconds: tsMs)
                     if let firstFace = result.faceLandmarks.first {
                         landmarkBuf.reserveCapacity(firstFace.count)
@@ -181,6 +168,11 @@ struct D435AvsrSpikeApp {
                             }
                             blendshapeBuf.append(entry)
                         }
+                    }
+                    if !loggedFaceLock && !landmarkBuf.isEmpty {
+                        loggedFaceLock = true
+                        print("MediaPipe locked: \(landmarkBuf.count) landmarks, \(blendshapeBuf.count) blendshapes")
+                        fflush(stdout)
                     }
                 } catch {
                     fputs("WARN: MediaPipe detect failed: \(error)\n", stderr)
