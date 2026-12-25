@@ -1,0 +1,4 @@
+module CRSOpenCVBridge {
+    header "rs_opencv_bridge.h"
+    export *
+}
