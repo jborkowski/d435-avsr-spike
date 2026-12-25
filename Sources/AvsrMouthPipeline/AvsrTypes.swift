@@ -96,6 +96,10 @@ public struct LandmarkPoint: Sendable, Equatable {
         self.y = y
         self.z = z
     }
+
+    public var cValue: AvsrLandmark2D {
+        AvsrLandmark2D(x: x, y: y, z: z)
+    }
 }
 
 public struct BlendshapeScore: Sendable, Equatable {

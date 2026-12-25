@@ -63,6 +63,32 @@ float ema_alpha(float dt_sec, float tau_sec) {
     return 1.0f - std::exp(-dt_sec / tau_sec);
 }
 
+inline bool is_valid_slab_depth(
+    uint16_t raw,
+    float depth_scale,
+    float slab_min_m,
+    float slab_max_m,
+    float& out_z
+) {
+    if (raw == 0) return false;
+    const float z = static_cast<float>(raw) * depth_scale;
+    if (z < slab_min_m || z > slab_max_m) return false;
+    out_z = z;
+    return true;
+}
+
+cv::Mat wrap_rgb_mat(const uint8_t* rgb_ptr, int width, int height, int rgb_stride) {
+    const size_t rgb_step = (rgb_stride > 0) ? static_cast<size_t>(rgb_stride) : static_cast<size_t>(width * 3);
+    return cv::Mat(height, width, CV_8UC3, const_cast<uint8_t*>(rgb_ptr), rgb_step);
+}
+
+cv::Mat wrap_z16_mat(const uint16_t* z16_ptr, int width, int height, int z16_stride_bytes) {
+    const size_t z_step = (z16_stride_bytes > 0)
+        ? static_cast<size_t>(z16_stride_bytes)
+        : static_cast<size_t>(width) * sizeof(uint16_t);
+    return cv::Mat(height, width, CV_16UC1, const_cast<uint16_t*>(z16_ptr), z_step);
+}
+
 float median_valid_depth_m(const cv::Mat& z16, float depth_scale, int cx, int cy, float slab_min_m, float slab_max_m, int half = 3) {
     if (z16.empty() || depth_scale <= 0.0f) return 0.0f;
     std::vector<uint16_t> vals;
@@ -74,11 +100,9 @@ float median_valid_depth_m(const cv::Mat& z16, float depth_scale, int cx, int cy
     for (int y = y0; y <= y1; ++y) {
         const uint16_t* row = z16.ptr<uint16_t>(y);
         for (int x = x0; x <= x1; ++x) {
-            const uint16_t raw = row[x];
-            if (raw == 0) continue;
-            const float z = static_cast<float>(raw) * depth_scale;
-            if (z >= slab_min_m && z <= slab_max_m) {
-                vals.push_back(raw);
+            float z = 0.0f;
+            if (is_valid_slab_depth(row[x], depth_scale, slab_min_m, slab_max_m, z)) {
+                vals.push_back(row[x]);
             }
         }
     }
@@ -286,6 +310,13 @@ AvsrMathConfig avsr_default_math_config(void) {
     return cfg;
 }
 
+const int* avsr_outer_lip_indices(int* out_count) {
+    if (out_count) {
+        *out_count = static_cast<int>(sizeof(kOuterLipIdx) / sizeof(kOuterLipIdx[0]));
+    }
+    return kOuterLipIdx;
+}
+
 AvsrMathState* avsr_math_create(const AvsrMathConfig* cfg) {
     auto* st = new AvsrMathState();
     st->cfg = sanitize_config(cfg);
@@ -326,8 +357,7 @@ float avsr_build_detection_rgba(
     uint8_t* out_rgba
 ) {
     if (!rgb_ptr || !out_rgba || width <= 0 || height <= 0) return 0.0f;
-    const size_t rgb_step = (rgb_stride > 0) ? static_cast<size_t>(rgb_stride) : static_cast<size_t>(width * 3);
-    cv::Mat rgb(height, width, CV_8UC3, const_cast<uint8_t*>(rgb_ptr), rgb_step);
+    cv::Mat rgb = wrap_rgb_mat(rgb_ptr, width, height, rgb_stride);
     cv::Mat rgba(height, width, CV_8UC4, out_rgba);
 
     if (!slab_gating_enabled || !z16_ptr || depth_scale <= 0.0f || slab_max_m <= slab_min_m) {
@@ -335,10 +365,7 @@ float avsr_build_detection_rgba(
         return 1.0f;
     }
 
-    const size_t z_step = (z16_stride_bytes > 0)
-        ? static_cast<size_t>(z16_stride_bytes)
-        : static_cast<size_t>(width) * sizeof(uint16_t);
-    cv::Mat z16(height, width, CV_16UC1, const_cast<uint16_t*>(z16_ptr), z_step);
+    cv::Mat z16 = wrap_z16_mat(z16_ptr, width, height, z16_stride_bytes);
 
     const float min_f = std::ceil(slab_min_m / depth_scale);
     const float max_f = std::floor(slab_max_m / depth_scale);
@@ -398,16 +425,12 @@ int avsr_process_mouth(
     }
 
     const AvsrMathConfig& cfg = st->cfg;
-    const size_t rgb_step = (rgb_stride > 0) ? static_cast<size_t>(rgb_stride) : static_cast<size_t>(width * 3);
-    cv::Mat rgb(height, width, CV_8UC3, const_cast<uint8_t*>(rgb_ptr), rgb_step);
+    cv::Mat rgb = wrap_rgb_mat(rgb_ptr, width, height, rgb_stride);
 
     cv::Mat z16;
     const bool have_z16 = (z16_ptr != nullptr && depth_scale > 0.0f);
     if (have_z16) {
-        const size_t z_step = (z16_stride_bytes > 0)
-            ? static_cast<size_t>(z16_stride_bytes)
-            : static_cast<size_t>(width) * sizeof(uint16_t);
-        z16 = cv::Mat(height, width, CV_16UC1, const_cast<uint16_t*>(z16_ptr), z_step);
+        z16 = wrap_z16_mat(z16_ptr, width, height, z16_stride_bytes);
     }
 
     auto to_px = [&](int idx) -> cv::Point2f {
@@ -560,10 +583,8 @@ int avsr_process_mouth(
                 for (int lx = 0; lx < bw; lx += step) {
                     if (mrow[lx] == 0) continue;
                     const int u = bx0 + lx;
-                    const uint16_t raw = zrow[u];
-                    if (raw == 0) continue;
-                    const float z = static_cast<float>(raw) * depth_scale;
-                    if (z < cfg.slab_min_m || z > cfg.slab_max_m) continue;
+                    float z = 0.0f;
+                    if (!is_valid_slab_depth(zrow[u], depth_scale, cfg.slab_min_m, cfg.slab_max_m, z)) continue;
                     raw_pts3d.emplace_back(
                         (static_cast<float>(u) - ppx) * z / fx,
                         (static_cast<float>(v) - ppy) * z / fy,

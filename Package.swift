@@ -21,6 +21,21 @@ func rpathFlags() -> [String] {
     relativeRpaths.flatMap { ["-Xlinker", "-rpath", "-Xlinker", $0] }
 }
 
+let openCvCxxSettings: [CXXSetting] = [
+    .headerSearchPath("../../Vendor/opencv/include/opencv4"),
+    .unsafeFlags(["-std=c++20"]),
+]
+
+func openCvLinkerSettings(
+    extraLibraries: [String] = [],
+    extraFrameworks: [String] = []
+) -> [LinkerSetting] {
+    let baseLibs = ["opencv_core", "opencv_imgproc"] + extraLibraries + ["c++"]
+    return [.unsafeFlags(["-L\(cvLibDir)"])]
+        + baseLibs.map { .linkedLibrary($0) }
+        + extraFrameworks.map { .linkedFramework($0) }
+}
+
 let package = Package(
     name: "D435AvsrSpike",
     platforms: [
@@ -62,17 +77,8 @@ let package = Package(
             name: "CAvsrMouthMath",
             path: "Sources/CAvsrMouthMath",
             publicHeadersPath: "include",
-            cxxSettings: [
-                .headerSearchPath("../../Vendor/opencv/include/opencv4"),
-                .unsafeFlags(["-std=c++20"]),
-            ],
-            linkerSettings: [
-                .unsafeFlags(["-L\(cvLibDir)"]),
-                .linkedLibrary("opencv_core"),
-                .linkedLibrary("opencv_imgproc"),
-                .linkedLibrary("opencv_calib3d"),
-                .linkedLibrary("c++"),
-            ]
+            cxxSettings: openCvCxxSettings,
+            linkerSettings: openCvLinkerSettings(extraLibraries: ["opencv_calib3d"])
         ),
         // Headless RealSense D435i capture + C++ slab-gated RGBA preparation (no HighGUI)
         .target(
@@ -98,19 +104,11 @@ let package = Package(
             dependencies: ["CAvsrMouthMath"],
             path: "Sources/CRSPreviewUI",
             publicHeadersPath: "include",
-            cxxSettings: [
-                .headerSearchPath("../../Vendor/opencv/include/opencv4"),
-                .unsafeFlags(["-std=c++20"]),
-            ],
-            linkerSettings: [
-                .unsafeFlags(["-L\(cvLibDir)"]),
-                .linkedLibrary("opencv_core"),
-                .linkedLibrary("opencv_imgproc"),
-                .linkedLibrary("opencv_imgcodecs"),
-                .linkedLibrary("opencv_highgui"),
-                .linkedLibrary("c++"),
-                .linkedFramework("Cocoa"),
-            ]
+            cxxSettings: openCvCxxSettings,
+            linkerSettings: openCvLinkerSettings(
+                extraLibraries: ["opencv_imgcodecs", "opencv_highgui"],
+                extraFrameworks: ["Cocoa"]
+            )
         ),
         // Reusable headless AVSR mouth-tracking library
         .target(

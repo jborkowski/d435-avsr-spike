@@ -87,36 +87,14 @@ public final class MouthGeometryEngine {
 
         var cIntrinsics = intrinsics?.cValue ?? AvsrIntrinsics()
         let hasIntrinsics = (intrinsics != nil)
-        let cLandmarks = landmarks.map { AvsrLandmark2D(x: $0.x, y: $0.y, z: $0.z) }
+        let cLandmarks = landmarks.map(\.cValue)
 
         let invoke: (UnsafeMutablePointer<UInt8>?) -> Void = { maskPtr in
             cLandmarks.withUnsafeBufferPointer { lmBuf in
                 roi96.withUnsafeMutableBufferPointer { r96Buf in
                     roi2d96.withUnsafeMutableBufferPointer { r2dBuf in
                         tensor88.withUnsafeMutableBufferPointer { t88Buf in
-                            if hasIntrinsics {
-                                withUnsafePointer(to: &cIntrinsics) { intrPtr in
-                                    _ = avsr_process_mouth(
-                                        self.handle,
-                                        rgb,
-                                        Int32(width),
-                                        Int32(height),
-                                        Int32(rgbStride),
-                                        z16,
-                                        Int32(z16StrideBytes),
-                                        depthScale,
-                                        intrPtr,
-                                        lmBuf.baseAddress,
-                                        Int32(lmBuf.count),
-                                        dtSec,
-                                        &result,
-                                        r96Buf.baseAddress,
-                                        r2dBuf.baseAddress,
-                                        t88Buf.baseAddress,
-                                        maskPtr
-                                    )
-                                }
-                            } else {
+                            func callProcess(_ intrPtr: UnsafePointer<AvsrIntrinsics>?) {
                                 _ = avsr_process_mouth(
                                     self.handle,
                                     rgb,
@@ -126,7 +104,7 @@ public final class MouthGeometryEngine {
                                     z16,
                                     Int32(z16StrideBytes),
                                     depthScale,
-                                    nil,
+                                    intrPtr,
                                     lmBuf.baseAddress,
                                     Int32(lmBuf.count),
                                     dtSec,
@@ -136,6 +114,11 @@ public final class MouthGeometryEngine {
                                     t88Buf.baseAddress,
                                     maskPtr
                                 )
+                            }
+                            if hasIntrinsics {
+                                withUnsafePointer(to: &cIntrinsics) { callProcess($0) }
+                            } else {
+                                callProcess(nil)
                             }
                         }
                     }

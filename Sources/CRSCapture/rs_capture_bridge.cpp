@@ -67,6 +67,17 @@ struct RSCaptureHandle {
     int imu_count = 0;
 };
 
+namespace {
+
+void apply_slab_config(RSCaptureHandle* h, int enabled, float slab_min_m, float slab_max_m, int hole_close_px) {
+    h->slab_gating_enabled = enabled ? 1 : 0;
+    if (slab_min_m > 0.0f) h->slab_min_m = slab_min_m;
+    if (slab_max_m > h->slab_min_m) h->slab_max_m = slab_max_m;
+    h->hole_close_px = hole_close_px;
+}
+
+} // namespace
+
 extern "C" {
 
 RSCaptureHandle* rs_cap_create(
@@ -86,10 +97,7 @@ RSCaptureHandle* rs_cap_create(
     try {
         auto* h = new RSCaptureHandle();
         h->emitter_enabled = emitter_enabled ? 1 : 0;
-        h->slab_gating_enabled = slab_gating_enabled ? 1 : 0;
-        if (slab_min_m > 0.0f) h->slab_min_m = slab_min_m;
-        if (slab_max_m > h->slab_min_m) h->slab_max_m = slab_max_m;
-        h->hole_close_px = hole_close_px;
+        apply_slab_config(h, slab_gating_enabled, slab_min_m, slab_max_m, hole_close_px);
 
         rs2::config cfg;
         cfg.enable_stream(RS2_STREAM_COLOR, color_w, color_h, RS2_FORMAT_RGB8, fps);
@@ -298,10 +306,7 @@ int rs_cap_set_emitter(RSCaptureHandle* h, int enabled) {
 void rs_cap_set_slab_gating(RSCaptureHandle* h, int enabled, float slab_min_m, float slab_max_m, int hole_close_px) {
     if (!h) return;
     std::lock_guard<std::mutex> lk(h->cfg_mtx);
-    h->slab_gating_enabled = enabled ? 1 : 0;
-    if (slab_min_m > 0.0f) h->slab_min_m = slab_min_m;
-    if (slab_max_m > h->slab_min_m) h->slab_max_m = slab_max_m;
-    h->hole_close_px = hole_close_px;
+    apply_slab_config(h, enabled, slab_min_m, slab_max_m, hole_close_px);
 }
 
 void rs_cap_destroy(RSCaptureHandle* h) {

@@ -183,6 +183,86 @@ private func normalizedCrossCorrelation(_ a: [UInt8], _ b: [UInt8]) -> Float {
     return denom > 1e-6 ? num / denom : 0
 }
 
+private func makeUnfilteredEngine() -> MouthGeometryEngine {
+    var cfg = AvsrPipelineConfig()
+    cfg.anchorEmaTauSec = 0
+    cfg.planeEmaTauSec = 0
+    return MouthGeometryEngine(config: cfg)
+}
+
+private func runBuildDetectionRGBA(
+    rgb: [UInt8],
+    z16: [UInt16],
+    slabGatingEnabled: Bool,
+    outRgba: inout [UInt8]
+) -> Float {
+    rgb.withUnsafeBufferPointer { rgbBuf in
+        z16.withUnsafeBufferPointer { zBuf in
+            outRgba.withUnsafeMutableBufferPointer { dstBuf in
+                MouthGeometryEngine.buildDetectionRGBA(
+                    rgb: rgbBuf.baseAddress!,
+                    width: kWidth,
+                    height: kHeight,
+                    rgbStride: kWidth * 3,
+                    z16: zBuf.baseAddress!,
+                    z16StrideBytes: kWidth * 2,
+                    depthScale: kDepthScale,
+                    slabMinM: 0.25,
+                    slabMaxM: 0.75,
+                    slabGatingEnabled: slabGatingEnabled,
+                    holeClosePx: 15,
+                    outRGBA: dstBuf.baseAddress!
+                )
+            }
+        }
+    }
+}
+
+private func processScene(
+    _ engine: MouthGeometryEngine,
+    _ scene: SyntheticScene,
+    captureMask: Bool = false
+) -> MouthGeometryOutput {
+    scene.rgb.withUnsafeBufferPointer { rgbBuf in
+        scene.z16.withUnsafeBufferPointer { zBuf in
+            engine.process(
+                rgb: rgbBuf.baseAddress!,
+                width: kWidth,
+                height: kHeight,
+                rgbStride: kWidth * 3,
+                z16: zBuf.baseAddress!,
+                z16StrideBytes: kWidth * 2,
+                depthScale: kDepthScale,
+                intrinsics: kIntrinsics,
+                landmarks: scene.landmarks,
+                dtSec: 0.033,
+                capturePlaneSampleMask: captureMask
+            )
+        }
+    }
+}
+
+private func processRgbOnly(
+    _ engine: MouthGeometryEngine,
+    rgb: [UInt8],
+    landmarks: [LandmarkPoint]
+) -> MouthGeometryOutput {
+    rgb.withUnsafeBufferPointer { rgbBuf in
+        engine.process(
+            rgb: rgbBuf.baseAddress!,
+            width: kWidth,
+            height: kHeight,
+            rgbStride: kWidth * 3,
+            z16: nil,
+            z16StrideBytes: 0,
+            depthScale: kDepthScale,
+            intrinsics: nil,
+            landmarks: landmarks,
+            dtSec: 0.033
+        )
+    }
+}
+
 @Test("Z16 depth slab masks background faces before detection and closes small interior holes")
 func depthSlabGatingMasksBackgroundAndClosesHoles() {
     var rgb = [UInt8](repeating: 0, count: kWidth * kHeight * 3)
@@ -220,26 +300,12 @@ func depthSlabGatingMasksBackgroundAndClosesHoles() {
         }
     }
 
-    let fgRatio = rgb.withUnsafeBufferPointer { rgbBuf in
-        z16.withUnsafeBufferPointer { zBuf in
-            outRgba.withUnsafeMutableBufferPointer { dstBuf in
-                MouthGeometryEngine.buildDetectionRGBA(
-                    rgb: rgbBuf.baseAddress!,
-                    width: kWidth,
-                    height: kHeight,
-                    rgbStride: kWidth * 3,
-                    z16: zBuf.baseAddress!,
-                    z16StrideBytes: kWidth * 2,
-                    depthScale: kDepthScale,
-                    slabMinM: 0.25,
-                    slabMaxM: 0.75,
-                    slabGatingEnabled: true,
-                    holeClosePx: 15,
-                    outRGBA: dstBuf.baseAddress!
-                )
-            }
-        }
-    }
+    let fgRatio = runBuildDetectionRGBA(
+        rgb: rgb,
+        z16: z16,
+        slabGatingEnabled: true,
+        outRgba: &outRgba
+    )
 
     #expect(fgRatio > 0.03 && fgRatio < 0.06)
 
@@ -260,35 +326,18 @@ func depthSlabGatingMasksBackgroundAndClosesHoles() {
     #expect(outRgba[z0Off] == 0 && outRgba[z0Off + 1] == 0 && outRgba[z0Off + 2] == 0)
 
     // With slab gating disabled, background 1.50 m face passes through unchanged
-    rgb.withUnsafeBufferPointer { rgbBuf in
-        z16.withUnsafeBufferPointer { zBuf in
-            outRgba.withUnsafeMutableBufferPointer { dstBuf in
-                _ = MouthGeometryEngine.buildDetectionRGBA(
-                    rgb: rgbBuf.baseAddress!,
-                    width: kWidth,
-                    height: kHeight,
-                    rgbStride: kWidth * 3,
-                    z16: zBuf.baseAddress!,
-                    z16StrideBytes: kWidth * 2,
-                    depthScale: kDepthScale,
-                    slabMinM: 0.25,
-                    slabMaxM: 0.75,
-                    slabGatingEnabled: false,
-                    holeClosePx: 15,
-                    outRGBA: dstBuf.baseAddress!
-                )
-            }
-        }
-    }
+    _ = runBuildDetectionRGBA(
+        rgb: rgb,
+        z16: z16,
+        slabGatingEnabled: false,
+        outRgba: &outRgba
+    )
     #expect(outRgba[bgOff] == 220 && outRgba[bgOff + 1] == 210 && outRgba[bgOff + 2] == 200)
 }
 
 @Test("Rigid cheek/chin plane fit excludes open mouth cavity and protruding nose tip")
 func rigidPlaneFitExcludesCavityAndNose() {
-    var cfg = AvsrPipelineConfig()
-    cfg.anchorEmaTauSec = 0
-    cfg.planeEmaTauSec = 0
-    let engine = MouthGeometryEngine(config: cfg)
+    let engine = makeUnfilteredEngine()
 
     let scene = renderLowerFacePlane(
         centerZ: 0.45,
@@ -298,23 +347,7 @@ func rigidPlaneFitExcludesCavityAndNose() {
         mouthOpenHalfHeightM: 0.020
     )
 
-    let out = scene.rgb.withUnsafeBufferPointer { rgbBuf in
-        scene.z16.withUnsafeBufferPointer { zBuf in
-            engine.process(
-                rgb: rgbBuf.baseAddress!,
-                width: kWidth,
-                height: kHeight,
-                rgbStride: kWidth * 3,
-                z16: zBuf.baseAddress!,
-                z16StrideBytes: kWidth * 2,
-                depthScale: kDepthScale,
-                intrinsics: kIntrinsics,
-                landmarks: scene.landmarks,
-                dtSec: 0.033,
-                capturePlaneSampleMask: true
-            )
-        }
-    }
+    let out = processScene(engine, scene, captureMask: true)
     let result = out.result
     let mask = out.planeSampleMask
 
@@ -335,23 +368,7 @@ func rigidPlaneFitExcludesCavityAndNose() {
     // Off-axis yaw = +35 deg must fail pose gate
     engine.reset()
     let offAxis = renderLowerFacePlane(centerZ: 0.45, yawDeg: 35.0, pitchDeg: 0.0, injectCavityAndNose: true)
-    let offOut = offAxis.rgb.withUnsafeBufferPointer { rgbBuf in
-        offAxis.z16.withUnsafeBufferPointer { zBuf in
-            engine.process(
-                rgb: rgbBuf.baseAddress!,
-                width: kWidth,
-                height: kHeight,
-                rgbStride: kWidth * 3,
-                z16: zBuf.baseAddress!,
-                z16StrideBytes: kWidth * 2,
-                depthScale: kDepthScale,
-                intrinsics: kIntrinsics,
-                landmarks: offAxis.landmarks,
-                dtSec: 0.033
-            )
-        }
-    }
-    let offResult = offOut.result
+    let offResult = processScene(engine, offAxis).result
     #expect(offResult.has_pose == 1)
     #expect(offResult.pose_ok == 0)
     #expect(offResult.yaw_deg > 32.0)
@@ -359,35 +376,16 @@ func rigidPlaneFitExcludesCavityAndNose() {
 
 @Test("3D planar homography eliminates lip-puckering scale breathing and distance/tilt drift")
 func homographyKillsScaleBreathingAndDistanceDrift() {
-    var cfg = AvsrPipelineConfig()
-    cfg.anchorEmaTauSec = 0
-    cfg.planeEmaTauSec = 0
-    let engine = MouthGeometryEngine(config: cfg)
+    let engine = makeUnfilteredEngine()
 
     let rest = renderLowerFacePlane(centerZ: 0.45, yawDeg: 0, pitchDeg: 0, mouthWidthM: 0.050)
-    let restOut = rest.rgb.withUnsafeBufferPointer { rgbBuf in
-        rest.z16.withUnsafeBufferPointer { zBuf in
-            engine.process(
-                rgb: rgbBuf.baseAddress!, width: kWidth, height: kHeight, rgbStride: kWidth * 3,
-                z16: zBuf.baseAddress!, z16StrideBytes: kWidth * 2, depthScale: kDepthScale,
-                intrinsics: kIntrinsics, landmarks: rest.landmarks, dtSec: 0.033
-            )
-        }
-    }
+    let restOut = processScene(engine, rest)
     let restRes = restOut.result
 
     // Puckered mouth (40% narrower corners on exact same 3D face plane)
     engine.reset()
     let puckered = renderLowerFacePlane(centerZ: 0.45, yawDeg: 0, pitchDeg: 0, mouthWidthM: 0.030)
-    let puckOut = puckered.rgb.withUnsafeBufferPointer { rgbBuf in
-        puckered.z16.withUnsafeBufferPointer { zBuf in
-            engine.process(
-                rgb: rgbBuf.baseAddress!, width: kWidth, height: kHeight, rgbStride: kWidth * 3,
-                z16: zBuf.baseAddress!, z16StrideBytes: kWidth * 2, depthScale: kDepthScale,
-                intrinsics: kIntrinsics, landmarks: puckered.landmarks, dtSec: 0.033
-            )
-        }
-    }
+    let puckOut = processScene(engine, puckered)
     let puckRes = puckOut.result
 
     #expect(restRes.warp_mode == WarpMode.homography3D.rawValue)
@@ -404,15 +402,7 @@ func homographyKillsScaleBreathingAndDistanceDrift() {
     // Move closer/further and tilt: 0.35 m -> 0.55 m with yaw=18, pitch=-12
     engine.reset()
     let tiltedFar = renderLowerFacePlane(centerZ: 0.55, yawDeg: 18.0, pitchDeg: -12.0, mouthWidthM: 0.050)
-    let farOut = tiltedFar.rgb.withUnsafeBufferPointer { rgbBuf in
-        tiltedFar.z16.withUnsafeBufferPointer { zBuf in
-            engine.process(
-                rgb: rgbBuf.baseAddress!, width: kWidth, height: kHeight, rgbStride: kWidth * 3,
-                z16: zBuf.baseAddress!, z16StrideBytes: kWidth * 2, depthScale: kDepthScale,
-                intrinsics: kIntrinsics, landmarks: tiltedFar.landmarks, dtSec: 0.033
-            )
-        }
-    }
+    let farOut = processScene(engine, tiltedFar)
     let farRes = farOut.result
 
     #expect(farRes.warp_mode == WarpMode.homography3D.rawValue)
@@ -452,20 +442,8 @@ func closedFormSimilarityFallbackIsExactAndDeterministic() {
     }
 
     let rgb = [UInt8](repeating: 120, count: kWidth * kHeight * 3)
-    let r1 = rgb.withUnsafeBufferPointer { rgbBuf in
-        engine.process(
-            rgb: rgbBuf.baseAddress!, width: kWidth, height: kHeight, rgbStride: kWidth * 3,
-            z16: nil, z16StrideBytes: 0, depthScale: kDepthScale,
-            intrinsics: nil, landmarks: anchors, dtSec: 0.033
-        ).result
-    }
-    let r2 = rgb.withUnsafeBufferPointer { rgbBuf in
-        engine.process(
-            rgb: rgbBuf.baseAddress!, width: kWidth, height: kHeight, rgbStride: kWidth * 3,
-            z16: nil, z16StrideBytes: 0, depthScale: kDepthScale,
-            intrinsics: nil, landmarks: anchors, dtSec: 0.033
-        ).result
-    }
+    let r1 = processRgbOnly(engine, rgb: rgb, landmarks: anchors).result
+    let r2 = processRgbOnly(engine, rgb: rgb, landmarks: anchors).result
 
     #expect(r1.warp_mode == WarpMode.similarity2D.rawValue)
     #expect(abs(r1.scale_2d - desiredScale) < 0.005)
@@ -476,21 +454,10 @@ func closedFormSimilarityFallbackIsExactAndDeterministic() {
 
 @Test("88x88 float32 tensor matches CenterCrop(88) and mean=0.421, std=0.165 normalization")
 func tensorNormalizationMatchesContract() {
-    var cfg = AvsrPipelineConfig()
-    cfg.anchorEmaTauSec = 0
-    cfg.planeEmaTauSec = 0
-    let engine = MouthGeometryEngine(config: cfg)
+    let engine = makeUnfilteredEngine()
     let scene = renderLowerFacePlane(centerZ: 0.45, yawDeg: 0, pitchDeg: 0)
 
-    let out = scene.rgb.withUnsafeBufferPointer { rgbBuf in
-        scene.z16.withUnsafeBufferPointer { zBuf in
-            engine.process(
-                rgb: rgbBuf.baseAddress!, width: kWidth, height: kHeight, rgbStride: kWidth * 3,
-                z16: zBuf.baseAddress!, z16StrideBytes: kWidth * 2, depthScale: kDepthScale,
-                intrinsics: kIntrinsics, landmarks: scene.landmarks, dtSec: 0.033
-            )
-        }
-    }
+    let out = processScene(engine, scene)
 
     let roi96 = out.roi96x96Gray
     let tensor88 = out.tensor88x88

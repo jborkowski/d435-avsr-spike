@@ -20,14 +20,21 @@ namespace {
 
 constexpr float kDisplayMaxM = 1.50f;
 
-constexpr int kOuterLipIdx[] = {
-    61, 185, 40, 39, 37, 0, 267, 269, 270, 409,
-    291, 375, 321, 405, 314, 17, 84, 181, 91, 146
-};
 constexpr int kInnerLipIdx[] = {
     78, 191, 80, 81, 82, 13, 312, 311, 310, 415,
     308, 324, 318, 402, 317, 14, 87, 178, 88, 95
 };
+
+void draw_text(
+    cv::Mat& img,
+    const char* text,
+    cv::Point pt,
+    double scale,
+    cv::Scalar color,
+    int thickness = 1
+) {
+    cv::putText(img, text, pt, cv::FONT_HERSHEY_SIMPLEX, scale, color, thickness, cv::LINE_AA);
+}
 
 const std::vector<std::string> kKeyBlendshapes = {
     "jawOpen",
@@ -168,7 +175,9 @@ int rs_preview_render(RSPreviewUI* ui, const RSPreviewInput* in) {
 
         if (in->num_landmarks > 415) {
             std::vector<cv::Point> outer_pts, inner_pts;
-            for (int idx : kOuterLipIdx) outer_pts.push_back(to_px(idx));
+            int outer_count = 0;
+            const int* outer_idx = avsr_outer_lip_indices(&outer_count);
+            for (int i = 0; i < outer_count; ++i) outer_pts.push_back(to_px(outer_idx[i]));
             for (int idx : kInnerLipIdx) inner_pts.push_back(to_px(idx));
             cv::polylines(bgr, outer_pts, true, cv::Scalar(220, 60, 255), 2, cv::LINE_AA);
             cv::polylines(bgr, inner_pts, true, cv::Scalar(255, 235, 0), 1, cv::LINE_AA);
@@ -258,14 +267,12 @@ int rs_preview_render(RSPreviewUI* ui, const RSPreviewInput* in) {
     char top_left_lbl[128];
     std::snprintf(top_left_lbl, sizeof(top_left_lbl), "RGB + 3D Quad | SlabGate:%s (fg %.0f%%)",
                   in->slab_gating_enabled ? "ON" : "OFF", in->foreground_ratio * 100.0f);
-    cv::putText(canvas, top_left_lbl, cv::Point(12, 26),
-                cv::FONT_HERSHEY_SIMPLEX, 0.58, cv::Scalar(255, 255, 255), 2, cv::LINE_AA);
+    draw_text(canvas, top_left_lbl, cv::Point(12, 26), 0.58, cv::Scalar(255, 255, 255), 2);
 
     char top_right_lbl[128];
     std::snprintf(top_right_lbl, sizeof(top_right_lbl), "Aligned Z16 (%.2f-%.2fm) | Emit:%s",
                   in->slab_min_m, in->slab_max_m, in->emitter_enabled ? "ON" : "OFF");
-    cv::putText(canvas, top_right_lbl, cv::Point(652, 26),
-                cv::FONT_HERSHEY_SIMPLEX, 0.58, cv::Scalar(255, 255, 255), 2, cv::LINE_AA);
+    draw_text(canvas, top_right_lbl, cv::Point(652, 26), 0.58, cv::Scalar(255, 255, 255), 2);
 
     // Side-by-side 96x96 mouth ROIs: 3D Frontalized vs 2D Similarity Only
     char sub3d[64] = "waiting";
@@ -292,22 +299,21 @@ int rs_preview_render(RSPreviewUI* ui, const RSPreviewInput* in) {
 
     // Center telemetry panel
     const int tx = 426;
-    cv::putText(canvas, "D435i AVSR Mouth Pipeline", cv::Point(tx, 396),
-                cv::FONT_HERSHEY_SIMPLEX, 0.60, cv::Scalar(90, 235, 150), 2, cv::LINE_AA);
+    draw_text(canvas, "D435i AVSR Mouth Pipeline", cv::Point(tx, 396), 0.60, cv::Scalar(90, 235, 150), 2);
 
     char line[160];
     std::snprintf(line, sizeof(line), "Cap:%4.1ffps | Out:%4.1ffps | MP:%d | Emit:%s | Slab:%s",
                   in->capture_fps, in->output_fps, in->num_landmarks,
                   in->emitter_enabled ? "ON" : "OFF", in->slab_gating_enabled ? "ON" : "OFF");
-    cv::putText(canvas, line, cv::Point(tx, 424), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                in->num_landmarks > 0 ? cv::Scalar(230, 235, 240) : cv::Scalar(80, 140, 255), 1, cv::LINE_AA);
+    draw_text(canvas, line, cv::Point(tx, 424), 0.45,
+              in->num_landmarks > 0 ? cv::Scalar(230, 235, 240) : cv::Scalar(80, 140, 255));
 
     std::snprintf(line, sizeof(line), "Clock C:%s D:%s%s",
                   domain_short(in->color_timestamp_domain),
                   domain_short(in->depth_timestamp_domain),
                   in->timestamp_domain_mismatch ? " [MISMATCH!]" : " [MATCH]");
-    cv::putText(canvas, line, cv::Point(tx, 450), cv::FONT_HERSHEY_SIMPLEX, 0.46,
-                in->timestamp_domain_mismatch ? cv::Scalar(70, 90, 255) : cv::Scalar(195, 230, 210), 1, cv::LINE_AA);
+    draw_text(canvas, line, cv::Point(tx, 450), 0.46,
+              in->timestamp_domain_mismatch ? cv::Scalar(70, 90, 255) : cv::Scalar(195, 230, 210));
 
     if (m && m->has_pose) {
         const char* pose_state = m->pose_ok
@@ -316,36 +322,31 @@ int rs_preview_render(RSPreviewUI* ui, const RSPreviewInput* in) {
         std::snprintf(line, sizeof(line), "Pose:%s yaw=%+.1f pitch=%+.1f roll=%+.1f (n=%d)",
                       pose_state,
                       m->yaw_deg, m->pitch_deg, m->roll_deg, m->plane_inlier_count);
-        cv::putText(canvas, line, cv::Point(tx, 476), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                    m->pose_ok ? cv::Scalar(90, 235, 150) : cv::Scalar(70, 90, 255), 1, cv::LINE_AA);
+        draw_text(canvas, line, cv::Point(tx, 476), 0.45,
+                  m->pose_ok ? cv::Scalar(90, 235, 150) : cv::Scalar(70, 90, 255));
     } else if (m && m->has_roi) {
         std::snprintf(line, sizeof(line), "Pose: no Z16 plane (fallback %s) roll=%+.1f",
                       warp_mode_label(m->warp_mode), m->roll_deg);
-        cv::putText(canvas, line, cv::Point(tx, 476), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                    cv::Scalar(255, 220, 120), 1, cv::LINE_AA);
+        draw_text(canvas, line, cv::Point(tx, 476), 0.45, cv::Scalar(255, 220, 120));
     } else {
-        cv::putText(canvas, "Pose: waiting for lower-face anchors", cv::Point(tx, 476),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(255, 220, 120), 1, cv::LINE_AA);
+        draw_text(canvas, "Pose: waiting for lower-face anchors", cv::Point(tx, 476), 0.45, cv::Scalar(255, 220, 120));
     }
 
     if (in->imu_valid) {
         std::snprintf(line, sizeof(line), "ACCEL:%+5.2f %+5.2f %+5.2f | GYRO:%+5.2f %+5.2f %+5.2f (#%d)",
                       in->ax, in->ay, in->az, in->gx, in->gy, in->gz, in->imu_count);
-        cv::putText(canvas, line, cv::Point(tx, 504), cv::FONT_HERSHEY_SIMPLEX, 0.42,
-                    cv::Scalar(210, 230, 255), 1, cv::LINE_AA);
+        draw_text(canvas, line, cv::Point(tx, 504), 0.42, cv::Scalar(210, 230, 255));
     } else {
-        cv::putText(canvas, "IMU: waiting / unavailable", cv::Point(tx, 504),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.42, cv::Scalar(140, 145, 160), 1, cv::LINE_AA);
+        draw_text(canvas, "IMU: waiting / unavailable", cv::Point(tx, 504), 0.42, cv::Scalar(140, 145, 160));
     }
 
     auto now = std::chrono::steady_clock::now();
     if (!ui->status_banner.empty() && now < ui->banner_until) {
-        cv::putText(canvas, ui->status_banner, cv::Point(tx, 534),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.44, cv::Scalar(90, 235, 150), 1, cv::LINE_AA);
+        draw_text(canvas, ui->status_banner.c_str(), cv::Point(tx, 534), 0.44, cv::Scalar(90, 235, 150));
     }
 
-    cv::putText(canvas, "Keys: [q/ESC] quit [s] slab gate [e] emitter [p] plane mask [m] mesh [w] save",
-                cv::Point(tx, 566), cv::FONT_HERSHEY_SIMPLEX, 0.40, cv::Scalar(155, 170, 185), 1, cv::LINE_AA);
+    draw_text(canvas, "Keys: [q/ESC] quit [s] slab gate [e] emitter [p] plane mask [m] mesh [w] save",
+              cv::Point(tx, 566), 0.40, cv::Scalar(155, 170, 185));
 
     // Blendshape bars (right side x: 960..1268)
     const int bx = 960;

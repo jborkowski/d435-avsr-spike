@@ -170,7 +170,7 @@ struct D435AvsrSpikeApp {
                 guard let ui = previewUI, let diag = stepResult.diagnostics else { continue }
 
                 var mouthCopy = diag.rawMathResult
-                let cLandmarks = diag.landmarks.map { AvsrLandmark2D(x: $0.x, y: $0.y, z: $0.z) }
+                let cLandmarks = diag.landmarks.map(\.cValue)
                 let cBlendshapes = diag.blendshapes.map { makePreviewBlendshape($0) }
 
                 let key: Int32 = withUnsafePointer(to: &mouthCopy) { mouthPtr in

@@ -19,13 +19,29 @@ public final class AvsrMouthPipeline {
     private let stateLock = NSLock()
     private var _stats = PipelineStats()
 
-    // FPS tracking
-    private var captureFpsWindowStartNs: UInt64 = 0
-    private var captureFpsFrames: Int = 0
-    private var captureFps: Float = 0
-    private var outputFpsWindowStartNs: UInt64 = 0
-    private var outputFpsFrames: Int = 0
-    private var outputFps: Float = 0
+    private struct FpsCounter {
+        private var windowStartNs: UInt64 = 0
+        private var frames: Int = 0
+        private(set) var fps: Float = 0
+
+        mutating func tick(_ nowNs: UInt64) {
+            if windowStartNs == 0 {
+                windowStartNs = nowNs
+                frames = 0
+                return
+            }
+            frames += 1
+            let elapsed = nowNs >= windowStartNs ? Double(nowNs - windowStartNs) / 1e9 : 0
+            if elapsed >= 0.5 {
+                fps = Float(Double(frames) / elapsed)
+                frames = 0
+                windowStartNs = nowNs
+            }
+        }
+    }
+
+    private var captureFpsCounter = FpsCounter()
+    private var outputFpsCounter = FpsCounter()
 
     public init(
         config: AvsrPipelineConfig = AvsrPipelineConfig(),
@@ -89,7 +105,7 @@ public final class AvsrMouthPipeline {
         _ raw: RawRgbdFrame,
         captureDiagnostics: Bool = false
     ) throws -> PipelineStepResult {
-        updateCaptureFps(raw.hostMonotonicNs)
+        captureFpsCounter.tick(raw.hostMonotonicNs)
         let dtSec: Float
         if let prev = lastFrameNs, raw.hostMonotonicNs >= prev {
             dtSec = Float(raw.hostMonotonicNs - prev) / 1_000_000_000.0
@@ -201,7 +217,7 @@ public final class AvsrMouthPipeline {
                 )
                 ringBuffer.append(frame)
                 emitted = frame
-                updateOutputFps(raw.hostMonotonicNs)
+                outputFpsCounter.tick(raw.hostMonotonicNs)
                 stateLock.lock()
                 _stats.emittedFrames += 1
                 stateLock.unlock()
@@ -222,36 +238,6 @@ public final class AvsrMouthPipeline {
         }
 
         return PipelineStepResult(emittedFrame: emitted, diagnostics: diagnostics, pacedOut: pacedOut)
-    }
-
-    private func updateCaptureFps(_ nowNs: UInt64) {
-        if captureFpsWindowStartNs == 0 {
-            captureFpsWindowStartNs = nowNs
-            captureFpsFrames = 0
-            return
-        }
-        captureFpsFrames += 1
-        let elapsed = nowNs >= captureFpsWindowStartNs ? Double(nowNs - captureFpsWindowStartNs) / 1e9 : 0
-        if elapsed >= 0.5 {
-            captureFps = Float(Double(captureFpsFrames) / elapsed)
-            captureFpsFrames = 0
-            captureFpsWindowStartNs = nowNs
-        }
-    }
-
-    private func updateOutputFps(_ nowNs: UInt64) {
-        if outputFpsWindowStartNs == 0 {
-            outputFpsWindowStartNs = nowNs
-            outputFpsFrames = 0
-            return
-        }
-        outputFpsFrames += 1
-        let elapsed = nowNs >= outputFpsWindowStartNs ? Double(nowNs - outputFpsWindowStartNs) / 1e9 : 0
-        if elapsed >= 0.5 {
-            outputFps = Float(Double(outputFpsFrames) / elapsed)
-            outputFpsFrames = 0
-            outputFpsWindowStartNs = nowNs
-        }
     }
 
     private func makeMouthRoiFrame(
@@ -314,8 +300,8 @@ public final class AvsrMouthPipeline {
             colorTimestampDomain: raw.colorTimestampDomain,
             depthTimestampDomain: raw.depthTimestampDomain,
             timestampDomainMismatch: raw.timestampDomainMismatch,
-            captureFps: captureFps,
-            outputFps: outputFps,
+            captureFps: captureFpsCounter.fps,
+            outputFps: outputFpsCounter.fps,
             imu: raw.imu,
             landmarks: detection.landmarks,
             blendshapes: detection.blendshapes,

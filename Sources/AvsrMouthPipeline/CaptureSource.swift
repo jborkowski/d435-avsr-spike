@@ -21,6 +21,12 @@ public protocol RgbdFrameSource {
     func setSlabGatingEnabled(_ enabled: Bool, slabMinM: Float, slabMaxM: Float, holeClosePx: Int)
 }
 
+private func cString(from buffer: [CChar]) -> String {
+    buffer.withUnsafeBufferPointer { ptr in
+        ptr.baseAddress.map { String(cString: $0) } ?? "unknown error"
+    }
+}
+
 public final class RealSenseFrameSource: RgbdFrameSource {
     private let handle: OpaquePointer
 
@@ -40,10 +46,7 @@ public final class RealSenseFrameSource: RgbdFrameSource {
             &errBuf,
             Int32(errBuf.count)
         ) else {
-            let msg = errBuf.withUnsafeBufferPointer { ptr in
-                ptr.baseAddress.map { String(cString: $0) } ?? "unknown error"
-            }
-            throw CaptureError.initializationFailed(msg)
+            throw CaptureError.initializationFailed(cString(from: errBuf))
         }
         self.handle = h
     }
@@ -60,10 +63,7 @@ public final class RealSenseFrameSource: RgbdFrameSource {
             return nil // timeout
         }
         if rc != 0 {
-            let msg = errBuf.withUnsafeBufferPointer { ptr in
-                ptr.baseAddress.map { String(cString: $0) } ?? "unknown error"
-            }
-            throw CaptureError.grabFailed(msg)
+            throw CaptureError.grabFailed(cString(from: errBuf))
         }
         guard let rgbPtr = cFrame.rgb_data, let rgbaPtr = cFrame.detection_rgba_data else {
             return nil

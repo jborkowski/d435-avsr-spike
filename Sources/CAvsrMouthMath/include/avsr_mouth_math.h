@@ -65,6 +65,7 @@ typedef struct AvsrMouthResult {
 typedef struct AvsrMathState AvsrMathState;
 
 AvsrMathConfig avsr_default_math_config(void);
+const int* avsr_outer_lip_indices(int* out_count);
 AvsrMathState* avsr_math_create(const AvsrMathConfig* cfg);
 void avsr_math_reset(AvsrMathState* st);
 void avsr_math_update_config(AvsrMathState* st, const AvsrMathConfig* cfg);
