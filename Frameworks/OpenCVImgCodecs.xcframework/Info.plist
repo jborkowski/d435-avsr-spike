@@ -6,11 +6,11 @@
 	<array>
 		<dict>
 			<key>BinaryPath</key>
-			<string>OpenCVImgCodecs.framework/Versions/A/OpenCVImgCodecs</string>
+			<string>libOpenCVImgCodecs.a</string>
 			<key>LibraryIdentifier</key>
 			<string>macos-arm64</string>
 			<key>LibraryPath</key>
-			<string>OpenCVImgCodecs.framework</string>
+			<string>libOpenCVImgCodecs.a</string>
 			<key>SupportedArchitectures</key>
 			<array>
 				<string>arm64</string>

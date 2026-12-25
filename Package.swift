@@ -12,7 +12,7 @@ let package = Package(
         .executable(name: "D435AvsrSpike", targets: ["D435AvsrSpike"]),
     ],
     targets: [
-        // Bundled macOS arm64 native frameworks (self-contained, no local Vendor/ or Homebrew paths)
+        // Bundled macOS arm64 static XCFrameworks (self-contained, built by `just package-frameworks`)
         .binaryTarget(
             name: "LibUSB",
             path: "Frameworks/LibUSB.xcframework"
@@ -74,6 +74,8 @@ let package = Package(
             publicHeadersPath: "include",
             linkerSettings: [
                 .linkedLibrary("c++"),
+                .linkedLibrary("z"),
+                .linkedFramework("Accelerate"),
             ]
         ),
         // Headless RealSense D435i capture + C++ slab-gated RGBA preparation (no HighGUI)
@@ -88,8 +90,10 @@ let package = Package(
             publicHeadersPath: "include",
             linkerSettings: [
                 .linkedLibrary("c++"),
+                .linkedLibrary("objc"),
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("Security"),
             ]
         ),
         // Optional OpenCV HighGUI diagnostic preview renderer (used only by D435AvsrSpike)
@@ -106,7 +110,14 @@ let package = Package(
             publicHeadersPath: "include",
             linkerSettings: [
                 .linkedLibrary("c++"),
+                .linkedLibrary("z"),
+                .linkedLibrary("objc"),
                 .linkedFramework("Cocoa"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("Foundation"),
+                .linkedFramework("QuartzCore"),
             ]
         ),
         // Reusable headless AVSR mouth-tracking library

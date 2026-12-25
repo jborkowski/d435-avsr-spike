@@ -21,7 +21,7 @@ Modular, self-contained macOS Apple Silicon (`arm64`) Swift/C++20 AVSR mouth-tra
 
 ## Using `AvsrMouthPipeline` in Another Project
 
-`Package.swift` has zero `.unsafeFlags`, zero manual `-rpath` flags, and bundles all native macOS `arm64` dependencies as XCFrameworks under `Frameworks/`. Other SwiftPM and Xcode projects can consume it directly without extra linker settings:
+`Package.swift` has zero `.unsafeFlags`, zero manual `-rpath` flags, and bundles all native macOS `arm64` dependencies as static XCFrameworks under `Frameworks/`. Other SwiftPM and Xcode projects can consume it directly without extra linker settings:
 
 ```swift
 dependencies: [
@@ -74,7 +74,7 @@ The library is headless (`OpenCVImgCodecs` and `OpenCVHighGUI` are only linked b
 
 ## Build, Test & Run
 
-If Xcode's license has not been accepted, prefix `just test` / `just build` with `DEVELOPER_DIR=/Library/Developer/CommandLineTools`. Regenerating XCFrameworks with `just package-frameworks` requires Xcode (`xcodebuild`).
+If Xcode's license has not been accepted, prefix `just test` / `just build` with `DEVELOPER_DIR=/Library/Developer/CommandLineTools`. Regenerating XCFrameworks with `just package-frameworks` requires Xcode (`xcodebuild`) and `mise install`.
 
 ```bash
 just test
@@ -107,7 +107,7 @@ just verify-consumer
 
 ## Bundled Frameworks & Local Inputs
 
-Prebuilt macOS `arm64` XCFrameworks bundled locally under `Frameworks/`:
+Static (`.a`) macOS `arm64` XCFrameworks bundled locally under `Frameworks/`, built from upstream sources (libusb 1.0.29, librealsense 2.59.2, OpenCV 4.14.0) by `just package-frameworks` (needs `mise install` for `cmake`) and linked straight into the consumer binary:
 - `LibUSB.xcframework`, `librealsense2.xcframework` — RealSense capture & USB transport (no Homebrew path dependency)
 - `opencv2.xcframework`, `OpenCVImgProc.xcframework` — minimal OpenCV core & image processing used by `CAvsrMouthMath`
 - `OpenCVImgCodecs.xcframework`, `OpenCVHighGUI.xcframework` — optional preview UI dependencies (used only by `CRSPreviewUI`)
@@ -118,9 +118,5 @@ Remote Google MediaPipe Tasks Vision `1.5.0` XCFrameworks fetched automatically 
 - `MediaPipeTasksGpuRuntime` (`MediaPipeTasksGpuRuntime-1.5.0.xcframework.zip`)
 - `MediaPipeTasksGraphRuntime` (`MediaPipeTasksGraphRuntime-1.5.0.xcframework.zip`)
 - `MediaPipeTasksVision` (`MediaPipeTasksVision-1.5.0.xcframework.zip`)
-
-The gitignored `Vendor/` directory is only needed if regenerating `Frameworks/` via `just package-frameworks`:
-- `Vendor/librealsense/` — `include/` and `lib/librealsense2*.dylib`
-- `Vendor/opencv/` — `include/opencv4/` and `lib/libopencv_*.dylib` (`core,imgproc,imgcodecs,highgui`)
 
 Place the MediaPipe model bundle at `models/face_landmarker.task` (gitignored) to run the CLI or the MediaPipe runtime test.

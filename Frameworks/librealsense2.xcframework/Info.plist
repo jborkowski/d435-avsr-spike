@@ -6,11 +6,13 @@
 	<array>
 		<dict>
 			<key>BinaryPath</key>
-			<string>librealsense2.framework/Versions/A/librealsense2</string>
+			<string>liblibrealsense2.a</string>
+			<key>HeadersPath</key>
+			<string>Headers</string>
 			<key>LibraryIdentifier</key>
 			<string>macos-arm64</string>
 			<key>LibraryPath</key>
-			<string>librealsense2.framework</string>
+			<string>liblibrealsense2.a</string>
 			<key>SupportedArchitectures</key>
 			<array>
 				<string>arm64</string>

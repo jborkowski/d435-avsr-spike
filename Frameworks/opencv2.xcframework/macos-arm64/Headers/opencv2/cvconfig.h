@@ -2,7 +2,7 @@
 #define OPENCV_CVCONFIG_H_INCLUDED
 
 /* OpenCV compiled as static or dynamic libs */
-#define BUILD_SHARED_LIBS
+/* #undef BUILD_SHARED_LIBS */
 
 /* OpenCV intrinsics optimized code */
 #define CV_ENABLE_INTRINSICS
@@ -93,8 +93,8 @@
 /* #undef HAVE_NVCUVENC */
 
 /* OpenCL Support */
-#define HAVE_OPENCL
-#define HAVE_OPENCL_STATIC
+/* #undef HAVE_OPENCL */
+/* #undef HAVE_OPENCL_STATIC */
 /* #undef HAVE_OPENCL_SVM */
 
 /* NVIDIA OpenCL D3D Extensions support */
@@ -147,7 +147,7 @@
 /* #undef HAVE_OPENVX */
 
 /* OpenCV trace utilities */
-#define OPENCV_TRACE
+/* #undef OPENCV_TRACE */
 
 /* Library QR-code decoding */
 /* #undef HAVE_QUIRC */

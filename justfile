@@ -5,7 +5,15 @@ frameworks_dir := repo_dir + "/Frameworks"
 
 # Run the SwiftPM test suite
 test:
-    swift test
+    #!/usr/bin/env bash
+    set -euo pipefail
+    swift build --build-tests
+    bin_dir="$(swift build --show-bin-path)"
+    mkdir -p "$bin_dir/PackageFrameworks"
+    for fw in "$bin_dir"/*.framework; do
+        [[ -d "$fw" ]] && ln -sfn "../$(basename "$fw")" "$bin_dir/PackageFrameworks/$(basename "$fw")"
+    done
+    swift test --skip-build
 
 # Build the release executable
 build:
@@ -13,169 +21,219 @@ build:
 
 # Run the D435AvsrSpike CLI (requires sudo on macOS 12+ for USB access)
 run *args:
-    sudo .build/release/D435AvsrSpike {{args}}
+    sudo "$(swift build -c release --show-bin-path)/D435AvsrSpike" {{args}}
 
-# Package vendored native dylibs into self-contained macOS arm64 XCFrameworks under Frameworks/
+# Build libusb, librealsense2 and OpenCV from source as static archives and wrap them into XCFrameworks under Frameworks/
 package-frameworks:
     #!/usr/bin/env bash
     set -euo pipefail
-    stage="$(mktemp -d)"
-    trap 'rm -rf "$stage"' EXIT
+    root="{{repo_dir}}/.build/static-deps"
+    export TMPDIR="{{repo_dir}}/.build/tmp"
+    export MACOSX_DEPLOYMENT_TARGET=14.0
+    mkdir -p "$TMPDIR" "$root/tarballs" "$root/src" "$root/build" "$root/prefix"
+    prefix_dir="$root/prefix"
+    stage="$root/stage"
+    rm -rf "$stage" "$prefix_dir"
+    mkdir -p "$stage" "$prefix_dir"
+    jobs="$(sysctl -n hw.ncpu)"
+    cc="/usr/bin/clang"
+    cxx="/usr/bin/clang++"
+    sdk="$(xcrun --sdk macosx --show-sdk-path)"
+    export SDKROOT="$sdk"
 
-    libusb_src="${LIBUSB_DYLIB:-/opt/jbrew/opt/libusb/lib/libusb-1.0.0.dylib}"
-    rs_lib="{{repo_dir}}/Vendor/librealsense/lib/librealsense2.2.59.2.dylib"
-    rs_inc="{{repo_dir}}/Vendor/librealsense/include/librealsense2"
-    cv_lib="{{repo_dir}}/Vendor/opencv/lib"
-    cv_inc="{{repo_dir}}/Vendor/opencv/include/opencv4/opencv2"
-
-    for req in "$libusb_src" "$rs_lib" "$rs_inc" \
-        "$cv_lib/libopencv_core.4.14.0.dylib" \
-        "$cv_lib/libopencv_imgproc.4.14.0.dylib" \
-        "$cv_lib/libopencv_imgcodecs.4.14.0.dylib" \
-        "$cv_lib/libopencv_highgui.4.14.0.dylib" \
-        "$cv_inc"; do
-        if [[ ! -e "$req" ]]; then
-            echo "ERROR: missing required input: $req" >&2
-            exit 1
+    fetch() {
+        local url="$1" name="$2"
+        if [[ -s "$root/tarballs/$name" ]] && tar -tf "$root/tarballs/$name" >/dev/null 2>&1; then
+            return 0
         fi
+        rm -f "$root/tarballs/$name"
+        local tmp_dl="$TMPDIR/${name}.part.$$"
+        curl -fL --retry 3 "$url" -o "$tmp_dl"
+        tar -tf "$tmp_dl" >/dev/null
+        mv "$tmp_dl" "$root/tarballs/$name"
+    }
+
+    unpack() {
+        local name="$1" dir="$2"
+        [[ -d "$root/src/$dir" ]] || tar -xf "$root/tarballs/$name" -C "$root/src"
+    }
+
+    list_archives() {
+        # prints every static archive below the given directories, excluding CMake scratch
+        find "$@" -name '*.a' -not -path '*/CMakeFiles/*' 2>/dev/null | sort
+    }
+
+    echo ">>> [1/4] Downloading upstream archives..."
+    fetch "https://github.com/libusb/libusb/releases/download/v1.0.29/libusb-1.0.29.tar.bz2" libusb-1.0.29.tar.bz2 &
+    fetch "https://github.com/IntelRealSense/librealsense/archive/refs/tags/v2.59.2.tar.gz" librealsense-2.59.2.tar.gz &
+    fetch "https://github.com/opencv/opencv/archive/refs/tags/4.14.0.tar.gz" opencv-4.14.0.tar.gz &
+    wait
+
+    echo ">>> [2/4] Building libusb..."
+    unpack libusb-1.0.29.tar.bz2 libusb-1.0.29
+    rm -rf "$root/build/libusb" && mkdir -p "$root/build/libusb"
+    (
+        cd "$root/build/libusb"
+        CC="$cc" \
+        CFLAGS="-O3 -DNDEBUG -arch arm64 -mmacosx-version-min=14.0 -isysroot $sdk" \
+        LDFLAGS="-arch arm64 -mmacosx-version-min=14.0 -isysroot $sdk" \
+        "$root/src/libusb-1.0.29/configure" \
+            --prefix="$prefix_dir/libusb" \
+            --disable-shared --enable-static --disable-dependency-tracking
+        make -j"$jobs"
+        make install
+    )
+    cp "$prefix_dir/libusb/lib/libusb-1.0.a" "$stage/libLibUSB.a"
+
+    echo ">>> [3/4] Building librealsense2 (RSUSB backend, no DDS/network)..."
+    unpack librealsense-2.59.2.tar.gz librealsense-2.59.2
+    rm -rf "$root/build/librealsense"
+    mise x -- cmake -S "$root/src/librealsense-2.59.2" -B "$root/build/librealsense" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+        -DCMAKE_OSX_SYSROOT="$sdk" \
+        -DCMAKE_C_COMPILER="$cc" \
+        -DCMAKE_CXX_COMPILER="$cxx" \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DFORCE_RSUSB_BACKEND=ON \
+        -DBUILD_EXAMPLES=OFF \
+        -DBUILD_GRAPHICAL_EXAMPLES=OFF \
+        -DBUILD_TOOLS=OFF \
+        -DBUILD_UNIT_TESTS=OFF \
+        -DBUILD_GLSL_EXTENSIONS=OFF \
+        -DBUILD_PC_STITCHING=OFF \
+        -DBUILD_WITH_OPENMP=OFF \
+        -DBUILD_NETWORK_DEVICE=OFF \
+        -DBUILD_WITH_DDS=OFF \
+        -DIMPORT_DEPTH_CAM_FW=OFF \
+        -DCHECK_FOR_UPDATES=OFF \
+        -DENABLE_STATS=OFF \
+        -DLIBUSB_INC="$prefix_dir/libusb/include/libusb-1.0" \
+        -DLIBUSB_LIB="$prefix_dir/libusb/lib/libusb-1.0.a" \
+        -DCMAKE_PREFIX_PATH="$prefix_dir/libusb" \
+        -DCMAKE_INSTALL_PREFIX="$prefix_dir/librealsense"
+    mise x -- cmake --build "$root/build/librealsense" --config Release -j "$jobs"
+    mise x -- cmake --install "$root/build/librealsense" --config Release
+    rs_archives=()
+    while IFS= read -r a; do rs_archives+=("$a"); done < <(list_archives "$root/build/librealsense")
+    /usr/bin/libtool -static -o "$stage/liblibrealsense2.a" "${rs_archives[@]}"
+
+    echo ">>> [4/4] Building OpenCV and packaging XCFrameworks..."
+    unpack opencv-4.14.0.tar.gz opencv-4.14.0
+    rm -rf "$root/build/opencv"
+    mise x -- cmake -S "$root/src/opencv-4.14.0" -B "$root/build/opencv" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+        -DCMAKE_OSX_SYSROOT="$sdk" \
+        -DCMAKE_C_COMPILER="$cc" \
+        -DCMAKE_CXX_COMPILER="$cxx" \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_LIST=core,imgproc,imgcodecs,highgui \
+        -DBUILD_ZLIB=OFF \
+        -DBUILD_PNG=ON \
+        -DBUILD_JPEG=ON \
+        -DWITH_TIFF=OFF \
+        -DWITH_WEBP=OFF \
+        -DWITH_OPENJPEG=OFF \
+        -DWITH_JASPER=OFF \
+        -DWITH_OPENEXR=OFF \
+        -DWITH_AVIF=OFF \
+        -DWITH_JPEGXL=OFF \
+        -DWITH_SPNG=OFF \
+        -DWITH_GDAL=OFF \
+        -DWITH_GDCM=OFF \
+        -DWITH_IMGCODEC_HDR=OFF \
+        -DWITH_IMGCODEC_SUNRASTER=OFF \
+        -DWITH_IMGCODEC_PXM=OFF \
+        -DWITH_IMGCODEC_PFM=OFF \
+        -DWITH_IMGCODEC_GIF=OFF \
+        -DWITH_OPENCL=OFF \
+        -DWITH_IPP=OFF \
+        -DWITH_TBB=OFF \
+        -DWITH_OPENMP=OFF \
+        -DWITH_EIGEN=OFF \
+        -DWITH_LAPACK=OFF \
+        -DWITH_PROTOBUF=OFF \
+        -DWITH_QUIRC=OFF \
+        -DWITH_ITT=OFF \
+        -DCV_TRACE=OFF \
+        -DBUILD_TESTS=OFF \
+        -DBUILD_PERF_TESTS=OFF \
+        -DBUILD_EXAMPLES=OFF \
+        -DBUILD_DOCS=OFF \
+        -DBUILD_OPENCV_APPS=OFF \
+        -DBUILD_JAVA=OFF \
+        -DBUILD_OBJC=OFF \
+        -DBUILD_PYTHON=OFF \
+        -DCMAKE_INSTALL_PREFIX="$prefix_dir/opencv"
+    mise x -- cmake --build "$root/build/opencv" --config Release -j "$jobs"
+    mise x -- cmake --install "$root/build/opencv" --config Release
+
+    cv_lib="$prefix_dir/opencv/lib"
+    cv_3rd="$prefix_dir/opencv/lib/opencv4/3rdparty"
+    [[ -d "$cv_3rd" ]] || cv_3rd="$root/build/opencv/3rdparty/lib"
+    core_archives=("$cv_lib/libopencv_core.a")
+    codec_archives=("$cv_lib/libopencv_imgcodecs.a")
+    while IFS= read -r a; do
+        case "$(basename "$a")" in
+            liblibpng*|liblibjpeg*) codec_archives+=("$a") ;;
+            *) core_archives+=("$a") ;;
+        esac
+    done < <(list_archives "$cv_3rd")
+    /usr/bin/libtool -static -o "$stage/libopencv2.a" "${core_archives[@]}"
+    cp "$cv_lib/libopencv_imgproc.a" "$stage/libOpenCVImgProc.a"
+    /usr/bin/libtool -static -o "$stage/libOpenCVImgCodecs.a" "${codec_archives[@]}"
+    cp "$cv_lib/libopencv_highgui.a" "$stage/libOpenCVHighGUI.a"
+
+    for a in "$stage"/lib*.a; do
+        strip -S "$a"
+    done
+
+    # Headers: -create-xcframework -library exposes <slice>/Headers as an include root
+    mkdir -p "$stage/rs-headers/librealsense2" "$stage/cv-headers/opencv2"
+    cp -R "$prefix_dir/librealsense/include/librealsense2/." "$stage/rs-headers/librealsense2/"
+    cv_inc="$prefix_dir/opencv/include/opencv4/opencv2"
+    for item in cvconfig.h opencv_modules.hpp core.hpp core imgproc.hpp imgproc imgcodecs.hpp imgcodecs highgui.hpp highgui; do
+        cp -R "$cv_inc/$item" "$stage/cv-headers/opencv2/"
     done
 
     mkdir -p "{{frameworks_dir}}"
-
-    write_plist() {
-        local plist_path="$1" name="$2" bundle_id="$3" version="$4"
-        cat > "$plist_path" <<EOF
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-    <plist version="1.0">
-    <dict>
-        <key>CFBundleExecutable</key>
-        <string>${name}</string>
-        <key>CFBundleIdentifier</key>
-        <string>${bundle_id}</string>
-        <key>CFBundleInfoDictionaryVersion</key>
-        <string>6.0</string>
-        <key>CFBundleName</key>
-        <string>${name}</string>
-        <key>CFBundlePackageType</key>
-        <string>FMWK</string>
-        <key>CFBundleShortVersionString</key>
-        <string>${version}</string>
-        <key>CFBundleSupportedPlatforms</key>
-        <array>
-            <string>MacOSX</string>
-        </array>
-        <key>CFBundleVersion</key>
-        <string>${version}</string>
-        <key>LSMinimumSystemVersion</key>
-        <string>14.0</string>
-    </dict>
-    </plist>
-    EOF
-    }
-
-    make_framework() {
-        local name="$1" src_dylib="$2" bundle_id="$3" version="$4" has_headers="$5"
-        local fw="$stage/${name}.framework"
-        mkdir -p "$fw/Versions/A/Resources"
-        cp "$src_dylib" "$fw/Versions/A/${name}"
-        chmod 755 "$fw/Versions/A/${name}"
-        install_name_tool -id "@rpath/${name}.framework/Versions/A/${name}" "$fw/Versions/A/${name}"
-        write_plist "$fw/Versions/A/Resources/Info.plist" "$name" "$bundle_id" "$version"
-        ln -s A "$fw/Versions/Current"
-        ln -s "Versions/Current/${name}" "$fw/${name}"
-        ln -s "Versions/Current/Resources" "$fw/Resources"
-        if [[ "$has_headers" == "1" ]]; then
-            mkdir -p "$fw/Versions/A/Headers"
-            ln -s "Versions/Current/Headers" "$fw/Headers"
+    wrap() {
+        local name="$1" archive="$2" headers="${3:-}"
+        rm -rf "{{frameworks_dir}}/${name}.xcframework"
+        if [[ -n "$headers" ]]; then
+            xcodebuild -create-xcframework -library "$archive" -headers "$headers" -output "{{frameworks_dir}}/${name}.xcframework"
+        else
+            xcodebuild -create-xcframework -library "$archive" -output "{{frameworks_dir}}/${name}.xcframework"
         fi
     }
+    wrap LibUSB "$stage/libLibUSB.a"
+    wrap librealsense2 "$stage/liblibrealsense2.a" "$stage/rs-headers"
+    wrap opencv2 "$stage/libopencv2.a" "$stage/cv-headers"
+    wrap OpenCVImgProc "$stage/libOpenCVImgProc.a"
+    wrap OpenCVImgCodecs "$stage/libOpenCVImgCodecs.a"
+    wrap OpenCVHighGUI "$stage/libOpenCVHighGUI.a"
 
-    # 1. LibUSB
-    make_framework "LibUSB" "$libusb_src" "io.libusb.LibUSB" "1.0.0" 0
-
-    # 2. librealsense2 (with headers)
-    make_framework "librealsense2" "$rs_lib" "com.intel.librealsense2" "2.59.2" 1
-    install_name_tool -change \
-        "/opt/jbrew/opt/libusb/lib/libusb-1.0.0.dylib" \
-        "@rpath/LibUSB.framework/Versions/A/LibUSB" \
-        "$stage/librealsense2.framework/Versions/A/librealsense2"
-    cp -R "$rs_inc/." "$stage/librealsense2.framework/Versions/A/Headers/"
-
-    # 3. opencv2 (core + trimmed headers for core, imgproc, imgcodecs, highgui)
-    make_framework "opencv2" "$cv_lib/libopencv_core.4.14.0.dylib" "org.opencv.core" "4.14.0" 1
-    for item in cvconfig.h opencv_modules.hpp core.hpp core imgproc.hpp imgproc imgcodecs.hpp imgcodecs highgui.hpp highgui; do
-        cp -R "$cv_inc/$item" "$stage/opencv2.framework/Versions/A/Headers/"
-    done
-
-    # 4. OpenCVImgProc
-    make_framework "OpenCVImgProc" "$cv_lib/libopencv_imgproc.4.14.0.dylib" "org.opencv.imgproc" "4.14.0" 0
-    install_name_tool -change \
-        "@rpath/libopencv_core.414.dylib" \
-        "@rpath/opencv2.framework/Versions/A/opencv2" \
-        "$stage/OpenCVImgProc.framework/Versions/A/OpenCVImgProc"
-
-    # 5. OpenCVImgCodecs (used only by CRSPreviewUI)
-    make_framework "OpenCVImgCodecs" "$cv_lib/libopencv_imgcodecs.4.14.0.dylib" "org.opencv.imgcodecs" "4.14.0" 0
-    install_name_tool -change \
-        "@rpath/libopencv_core.414.dylib" \
-        "@rpath/opencv2.framework/Versions/A/opencv2" \
-        "$stage/OpenCVImgCodecs.framework/Versions/A/OpenCVImgCodecs"
-    install_name_tool -change \
-        "@rpath/libopencv_imgproc.414.dylib" \
-        "@rpath/OpenCVImgProc.framework/Versions/A/OpenCVImgProc" \
-        "$stage/OpenCVImgCodecs.framework/Versions/A/OpenCVImgCodecs"
-
-    # 6. OpenCVHighGUI (used only by CRSPreviewUI)
-    make_framework "OpenCVHighGUI" "$cv_lib/libopencv_highgui.4.14.0.dylib" "org.opencv.highgui" "4.14.0" 0
-    install_name_tool -change \
-        "@rpath/libopencv_core.414.dylib" \
-        "@rpath/opencv2.framework/Versions/A/opencv2" \
-        "$stage/OpenCVHighGUI.framework/Versions/A/OpenCVHighGUI"
-    install_name_tool -change \
-        "@rpath/libopencv_imgproc.414.dylib" \
-        "@rpath/OpenCVImgProc.framework/Versions/A/OpenCVImgProc" \
-        "$stage/OpenCVHighGUI.framework/Versions/A/OpenCVHighGUI"
-    install_name_tool -change \
-        "@rpath/libopencv_imgcodecs.414.dylib" \
-        "@rpath/OpenCVImgCodecs.framework/Versions/A/OpenCVImgCodecs" \
-        "$stage/OpenCVHighGUI.framework/Versions/A/OpenCVHighGUI"
-
-    # Sign every framework and wrap into an XCFramework
+    echo "Verifying static XCFrameworks..."
     for name in LibUSB librealsense2 opencv2 OpenCVImgProc OpenCVImgCodecs OpenCVHighGUI; do
-        fw="$stage/${name}.framework"
-        codesign --force --sign - "$fw"
-        out="{{frameworks_dir}}/${name}.xcframework"
-        rm -rf "$out"
-        xcodebuild -create-xcframework -framework "$fw" -output "$out"
+        lib="$(find "{{frameworks_dir}}/${name}.xcframework" -name '*.a' | head -n 1)"
+        file "$lib" | grep -q "current ar archive" || { echo "ERROR: ${name} is not a static archive" >&2; exit 1; }
+        ls -lh "$lib"
     done
-
-    # Verify signatures and linkage hygiene
-    echo "Verifying XCFramework signatures and install names..."
-    for name in LibUSB librealsense2 opencv2 OpenCVImgProc OpenCVImgCodecs OpenCVHighGUI; do
-        fw="{{frameworks_dir}}/${name}.xcframework/macos-arm64/${name}.framework"
-        bin="$fw/Versions/A/${name}"
-        codesign --verify --deep --strict "$fw"
-        deps="$(otool -L "$bin" | tail -n +2 | awk '{print $1}')"
-        while IFS= read -r dep; do
-            [[ -z "$dep" ]] && continue
-            if [[ "$dep" == /opt/* || "$dep" == /usr/local/* || "$dep" == @rpath/lib*.dylib ]]; then
-                echo "ERROR: forbidden dependency in ${name}: ${dep}" >&2
-                exit 1
-            fi
-            if [[ "$dep" != /usr/lib/* && "$dep" != /System/Library/Frameworks/* && "$dep" != @rpath/*.framework/Versions/A/* ]]; then
-                echo "ERROR: unexpected dependency in ${name}: ${dep}" >&2
-                exit 1
-            fi
-        done <<< "$deps"
-        echo "OK: ${name}.xcframework"
-    done
+    if find "{{frameworks_dir}}" \( -name '*.dylib' -o -name '*.framework' \) | grep -q .; then
+        echo "ERROR: dynamic artifacts remain under Frameworks/" >&2
+        exit 1
+    fi
 
 # Verify AvsrMouthPipeline works from a standalone external SwiftPM package with zero extra flags
 verify-consumer:
     #!/usr/bin/env bash
     set -euo pipefail
-    tmp="$(mktemp -d)"
+    export TMPDIR="{{repo_dir}}/.build/tmp"
+    mkdir -p "$TMPDIR"
+    tmp="$(mktemp -d "$TMPDIR/consumer.XXXXXX")"
     trap 'rm -rf "$tmp"' EXIT
 
     cat > "$tmp/Package.swift" <<EOF
@@ -227,7 +285,7 @@ verify-consumer:
     }
     precondition(out.tensor88x88.count == 88 * 88)
 
-    // Reference RealSenseFrameSource type to ensure librealsense2 + LibUSB stay dynamically linked
+    // Reference RealSenseFrameSource type to ensure librealsense2 + LibUSB stay linked
     let _: RealSenseFrameSource.Type = RealSenseFrameSource.self
 
     let modelPath = "{{repo_dir}}/models/face_landmarker.task"
@@ -243,11 +301,16 @@ verify-consumer:
 
     cd "$tmp"
     swift build
-    bin="$tmp/.build/debug/ExternalConsumer"
+    bin_dir="$(swift build --show-bin-path)"
+    mkdir -p "$bin_dir/PackageFrameworks"
+    for fw in "$bin_dir"/*.framework; do
+        [[ -d "$fw" ]] && ln -sfn "../$(basename "$fw")" "$bin_dir/PackageFrameworks/$(basename "$fw")"
+    done
+    bin="$bin_dir/ExternalConsumer"
     echo "=== otool -L ExternalConsumer ==="
     otool -L "$bin"
-    if otool -L "$bin" | grep -qE '(/opt/|/usr/local/|Vendor/|@rpath/lib[^ ]*\.dylib)'; then
-        echo "ERROR: ExternalConsumer has non-portable dynamic library reference!" >&2
+    if otool -L "$bin" | grep -qE '(opencv2\.framework|OpenCVImgProc\.framework|librealsense2\.framework|LibUSB\.framework|/opt/|/usr/local/|Vendor/|@rpath/lib[^ ]*\.dylib)'; then
+        echo "ERROR: ExternalConsumer dynamically links a library that must be static!" >&2
         exit 1
     fi
     "$bin"
