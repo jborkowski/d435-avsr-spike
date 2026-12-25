@@ -1,0 +1,4 @@
+module CRSCapture {
+    header "rs_capture_bridge.h"
+    export *
+}

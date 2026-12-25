@@ -1,0 +1,4 @@
+module CAvsrMouthMath {
+    header "avsr_mouth_math.h"
+    export *
+}

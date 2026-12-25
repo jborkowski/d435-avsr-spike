@@ -1,0 +1,4 @@
+module CRSPreviewUI {
+    header "rs_preview_ui.h"
+    export *
+}

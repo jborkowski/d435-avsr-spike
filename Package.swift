@@ -1,6 +1,25 @@
 // swift-tools-version: 6.0
 
+import Foundation
 import PackageDescription
+
+let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
+let rsLibDir = "\(packageDir)/Vendor/librealsense/lib"
+let cvLibDir = "\(packageDir)/Vendor/opencv/lib"
+
+let relativeRpaths: [String] = [
+    "@executable_path/../Frameworks",
+    "@executable_path/../../Vendor/librealsense/lib",
+    "@executable_path/../../Vendor/opencv/lib",
+    "@executable_path/../../../../Vendor/librealsense/lib",
+    "@executable_path/../../../../Vendor/opencv/lib",
+    "@loader_path/../../../../../../../Vendor/librealsense/lib",
+    "@loader_path/../../../../../../../Vendor/opencv/lib",
+]
+
+func rpathFlags() -> [String] {
+    relativeRpaths.flatMap { ["-Xlinker", "-rpath", "-Xlinker", $0] }
+}
 
 let package = Package(
     name: "D435AvsrSpike",
@@ -8,10 +27,11 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
+        .library(name: "AvsrMouthPipeline", targets: ["AvsrMouthPipeline"]),
         .executable(name: "D435AvsrSpike", targets: ["D435AvsrSpike"]),
     ],
     targets: [
-        // Official Google MediaPipe Tasks Vision 1.5.0 macOS/iOS binary xcframeworks (no Bazel, no Python)
+        // Official Google MediaPipe Tasks Vision 1.5.0 binary xcframeworks
         .binaryTarget(
             name: "MediaPipeTasksCommonBinary",
             url: "https://dl.google.com/cpdc/20261217-205727/MediaPipeTasksCommon-1.5.0.xcframework.zip",
@@ -37,47 +57,74 @@ let package = Package(
             url: "https://dl.google.com/cpdc/20261217-205727/MediaPipeTasksVision-1.5.0.xcframework.zip",
             checksum: "30b5324bacd2a6eeaf5c60ff48450810f6986e31f3ba1f007ee946cd1d8ed396"
         ),
+        // Pure geometry, slab-masking, rigid plane fitting, 3D homography, and tensor normalization (no GUI, no RealSense)
         .target(
-            name: "CRSOpenCVBridge",
-            path: "Sources/CRSOpenCVBridge",
+            name: "CAvsrMouthMath",
+            path: "Sources/CAvsrMouthMath",
             publicHeadersPath: "include",
             cxxSettings: [
-                .headerSearchPath("../../Vendor/librealsense/include"),
                 .headerSearchPath("../../Vendor/opencv/include/opencv4"),
                 .unsafeFlags(["-std=c++20"]),
             ],
             linkerSettings: [
-                .unsafeFlags([
-                    "-LVendor/librealsense/lib",
-                    "-LVendor/opencv/lib",
-                    "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../Vendor/librealsense/lib",
-                    "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../Vendor/opencv/lib",
-                    "-Xlinker", "-rpath", "-Xlinker", "/Volumes/T5/repos/d435-avsr-spike/Vendor/librealsense/lib",
-                    "-Xlinker", "-rpath", "-Xlinker", "/Volumes/T5/repos/d435-avsr-spike/Vendor/opencv/lib",
-                ]),
+                .unsafeFlags(["-L\(cvLibDir)"]),
+                .linkedLibrary("opencv_core"),
+                .linkedLibrary("opencv_imgproc"),
+                .linkedLibrary("opencv_calib3d"),
+                .linkedLibrary("c++"),
+            ]
+        ),
+        // Headless RealSense D435i capture + C++ slab-gated RGBA preparation (no HighGUI)
+        .target(
+            name: "CRSCapture",
+            dependencies: ["CAvsrMouthMath"],
+            path: "Sources/CRSCapture",
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("../../Vendor/librealsense/include"),
+                .unsafeFlags(["-std=c++20"]),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-L\(rsLibDir)"]),
                 .linkedLibrary("realsense2"),
+                .linkedLibrary("c++"),
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("IOKit"),
+            ]
+        ),
+        // Optional OpenCV HighGUI diagnostic preview renderer (used only by D435AvsrSpike)
+        .target(
+            name: "CRSPreviewUI",
+            dependencies: ["CAvsrMouthMath"],
+            path: "Sources/CRSPreviewUI",
+            publicHeadersPath: "include",
+            cxxSettings: [
+                .headerSearchPath("../../Vendor/opencv/include/opencv4"),
+                .unsafeFlags(["-std=c++20"]),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-L\(cvLibDir)"]),
                 .linkedLibrary("opencv_core"),
                 .linkedLibrary("opencv_imgproc"),
                 .linkedLibrary("opencv_imgcodecs"),
                 .linkedLibrary("opencv_highgui"),
-                .linkedLibrary("opencv_calib3d"),
                 .linkedLibrary("c++"),
-                .linkedFramework("CoreFoundation"),
-                .linkedFramework("IOKit"),
                 .linkedFramework("Cocoa"),
             ]
         ),
-        .executableTarget(
-            name: "D435AvsrSpike",
+        // Reusable headless AVSR mouth-tracking library
+        .target(
+            name: "AvsrMouthPipeline",
             dependencies: [
-                "CRSOpenCVBridge",
+                "CAvsrMouthMath",
+                "CRSCapture",
                 "MediaPipeTasksVision",
                 "MediaPipeTasksCommonBinary",
                 "MediaPipeTasksRuntime",
                 "MediaPipeTasksGpuRuntime",
                 "MediaPipeTasksGraphRuntime",
             ],
-            path: "Sources/D435AvsrSpike",
+            path: "Sources/AvsrMouthPipeline",
             linkerSettings: [
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("AppKit"),
@@ -89,6 +136,29 @@ let package = Package(
                 .linkedFramework("Foundation"),
                 .linkedLibrary("c++"),
                 .unsafeFlags(["-Xlinker", "-ObjC"]),
+            ]
+        ),
+        // Thin optional preview / headless CLI consumer
+        .executableTarget(
+            name: "D435AvsrSpike",
+            dependencies: [
+                "AvsrMouthPipeline",
+                "CRSPreviewUI",
+            ],
+            path: "Sources/D435AvsrSpike",
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-ObjC"] + rpathFlags()),
+            ]
+        ),
+        .testTarget(
+            name: "AvsrMouthPipelineTests",
+            dependencies: [
+                "AvsrMouthPipeline",
+                "CAvsrMouthMath",
+            ],
+            path: "Tests/AvsrMouthPipelineTests",
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-ObjC"] + rpathFlags()),
             ]
         ),
     ]

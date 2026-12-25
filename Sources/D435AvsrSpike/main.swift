@@ -1,7 +1,7 @@
-import CRSOpenCVBridge
+import AvsrMouthPipeline
+import CAvsrMouthMath
+import CRSPreviewUI
 import Foundation
-import MediaPipeTasksCommon
-import MediaPipeTasksVision
 
 private final class AtomicFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -20,177 +20,239 @@ private final class AtomicFlag: @unchecked Sendable {
 
 private let shouldQuit = AtomicFlag()
 
-private func fillRGBABuffer(
-    rgbData: UnsafePointer<UInt8>,
-    width: Int,
-    height: Int,
-    stride: Int,
-    rgbaBuffer: inout [UInt8]
-) {
-    let needed = width * height * 4
-    if rgbaBuffer.count != needed {
-        rgbaBuffer = [UInt8](repeating: 255, count: needed)
-    }
+private struct CliOptions {
+    var modelPath = "models/face_landmarker.task"
+    var headless = false
+    var emitterEnabled = true
+    var slabGatingEnabled = true
+    var dropOffAxis = true
+    var outputFps: Double = 25.0
+}
 
-    rgbaBuffer.withUnsafeMutableBufferPointer { dst in
-        guard let dstBase = dst.baseAddress else { return }
-        for y in 0..<height {
-            let srcRow = rgbData.advanced(by: y * stride)
-            var dstIdx = y * width * 4
-            for x in 0..<width {
-                let s = x * 3
-                dstBase[dstIdx] = srcRow[s]
-                dstBase[dstIdx + 1] = srcRow[s + 1]
-                dstBase[dstIdx + 2] = srcRow[s + 2]
-                dstBase[dstIdx + 3] = 255
-                dstIdx += 4
+private func parseArgs(_ args: [String]) -> CliOptions {
+    var opts = CliOptions()
+    var i = 1
+    while i < args.count {
+        let arg = args[i]
+        switch arg {
+        case "--headless":
+            opts.headless = true
+        case "--no-slab":
+            opts.slabGatingEnabled = false
+        case "--drop-off-axis":
+            opts.dropOffAxis = true
+        case "--annotate-only":
+            opts.dropOffAxis = false
+        case "--emitter":
+            if i + 1 < args.count {
+                i += 1
+                opts.emitterEnabled = (args[i] != "0" && args[i].lowercased() != "false")
+            }
+        case "--output-fps":
+            if i + 1 < args.count, let v = Double(args[i + 1]) {
+                i += 1
+                opts.outputFps = max(1.0, v)
+            }
+        case "--model":
+            if i + 1 < args.count {
+                i += 1
+                opts.modelPath = args[i]
+            }
+        default:
+            if !arg.hasPrefix("-") {
+                opts.modelPath = arg
             }
         }
+        i += 1
     }
+    return opts
+}
+
+private func makePreviewBlendshape(_ bs: BlendshapeScore) -> RSPreviewBlendshape {
+    var entry = RSPreviewBlendshape(
+        name: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0),
+        score: bs.score
+    )
+    let utf8 = Array(bs.name.utf8.prefix(31))
+    withUnsafeMutableBytes(of: &entry.name) { raw in
+        for (i, b) in utf8.enumerated() {
+            raw[i] = b
+        }
+    }
+    return entry
 }
 
 @main
 struct D435AvsrSpikeApp {
     static func main() {
-        let modelPath = CommandLine.arguments.count > 1
-            ? CommandLine.arguments[1]
-            : "models/face_landmarker.task"
+        let opts = parseArgs(CommandLine.arguments)
+        signal(SIGINT) { _ in shouldQuit.set() }
 
-        guard FileManager.default.fileExists(atPath: modelPath) else {
-            fputs("ERROR: FaceLandmarker model not found at \(modelPath)\n", stderr)
-            exit(1)
-        }
+        var config = AvsrPipelineConfig()
+        config.emitterEnabled = opts.emitterEnabled
+        config.slabGatingEnabled = opts.slabGatingEnabled
+        config.targetOutputFps = opts.outputFps
+        config.poseGatePolicy = opts.dropOffAxis ? .dropOffAxis : .annotateOnly
 
-        // Handle Ctrl-C cleanly
-        signal(SIGINT) { _ in
-            shouldQuit.set()
-        }
-
-        print("Initializing MediaPipeTasksVision 1.5.0 FaceLandmarker...")
-        let baseOptions = BaseOptions(modelAssetPath: modelPath, delegate: .cpu)
-        let options = FaceLandmarkerOptions(
-            baseOptions: baseOptions,
-            runningMode: .video,
-            numFaces: 1,
-            minFaceDetectionConfidence: 0.3,
-            minFacePresenceConfidence: 0.3,
-            minTrackingConfidence: 0.3,
-            outputFaceBlendshapes: true,
-            outputFacialTransformationMatrixes: false
-        )
-
-        let landmarker: FaceLandmarker
+        let detector: MediaPipeLandmarkDetector
         do {
-            landmarker = try FaceLandmarker(options: options)
+            detector = try MediaPipeLandmarkDetector(modelPath: opts.modelPath)
         } catch {
-            fputs("ERROR: Failed to create FaceLandmarker: \(error)\n", stderr)
+            fputs("ERROR: \(error.localizedDescription)\n", stderr)
             exit(1)
         }
 
-        print("Starting RealSense D435i (1280x720 RGB8 + 848x480 Z16 @ 30fps, emitter=0)...")
-        var errBuf = [CChar](repeating: 0, count: 512)
-        guard let handle = rs_cv_create(1280, 720, 848, 480, 30, 0, &errBuf, Int32(errBuf.count)) else {
-            let msg = errBuf.withUnsafeBufferPointer { ptr in
-                ptr.baseAddress.map { String(cString: $0) } ?? "unknown error"
-            }
-            fputs("ERROR: rs_cv_create failed: \(msg)\n", stderr)
+        let source: RealSenseFrameSource
+        do {
+            source = try RealSenseFrameSource(config: config)
+        } catch {
+            fputs("ERROR: \(error.localizedDescription)\n", stderr)
             fputs("Hint: run with sudo on macOS 12+ for raw USB access via libusb.\n", stderr)
             exit(1)
         }
-        defer { rs_cv_destroy(handle) }
 
-        print("Spike running! Controls: q/ESC quit, m mesh, s depth slab, e emitter, w save 96x96 PNG")
+        let pipeline = AvsrMouthPipeline(config: config, source: source, detector: detector)
+
+        let previewUI: OpaquePointer? = opts.headless
+            ? nil
+            : rs_preview_create("D435i AVSR Mouth Pipeline")
+        defer {
+            if let ui = previewUI {
+                rs_preview_destroy(ui)
+            }
+        }
+
+        print(
+            "Running D435i AVSR pipeline (1280x720 RGB8 + 848x480 Z16 @ \(config.captureFps)fps -> " +
+            "\(Int(config.targetOutputFps))fps, emitter=\(config.emitterEnabled ? 1 : 0), " +
+            "slabGate=\(config.slabGatingEnabled ? 1 : 0), headless=\(opts.headless))"
+        )
+        if !opts.headless {
+            print("Controls: q/ESC quit, s slab gate, e emitter, p plane mask, m mesh, w save 3D/2D PNGs")
+        }
         fflush(stdout)
 
-        var frame = RSFrameView()
-        var rgbaBuffer = [UInt8]()
-        var landmarkBuf = [RSLandmark2D]()
-        var blendshapeBuf = [RSBlendshape]()
-        var lastTimestampMs: Int = -1
+        var lastLogNs: UInt64 = 0
         var loggedFaceLock = false
-        let startMono = DispatchTime.now().uptimeNanoseconds
 
         while !shouldQuit.get() {
-            let rc = rs_cv_grab_frame(handle, &frame, 5000, &errBuf, Int32(errBuf.count))
-            if rc == 1 {
-                continue // timeout
-            }
-            if rc != 0 {
-                let msg = errBuf.withUnsafeBufferPointer { ptr in
-                    ptr.baseAddress.map { String(cString: $0) } ?? "unknown error"
+            do {
+                guard let (raw, stepResult) = try pipeline.step(
+                    timeoutMs: 5000,
+                    captureDiagnostics: previewUI != nil
+                ) else {
+                    continue
                 }
-                fputs("ERROR: rs_cv_grab_frame failed: \(msg)\n", stderr)
-                break
-            }
 
-            // Strictly monotonically increasing integer ms required by MediaPipe VIDEO mode
-            var tsMs = Int((DispatchTime.now().uptimeNanoseconds - startMono) / 1_000_000)
-            if tsMs <= lastTimestampMs {
-                tsMs = lastTimestampMs + 1
-            }
-            lastTimestampMs = tsMs
+                if !loggedFaceLock, let diag = stepResult.diagnostics, diag.hasRoi {
+                    loggedFaceLock = true
+                    print("Locked: \(diag.landmarks.count) landmarks, warp=\(diag.warpMode), noseZ=\(String(format: "%.1f", diag.anchorDepthM.2 * 100))cm")
+                    fflush(stdout)
+                }
 
-            landmarkBuf.removeAll(keepingCapacity: true)
-            blendshapeBuf.removeAll(keepingCapacity: true)
-
-            if let rgbPtr = frame.rgb_data {
-                fillRGBABuffer(
-                    rgbData: rgbPtr,
-                    width: Int(frame.width),
-                    height: Int(frame.height),
-                    stride: Int(frame.stride),
-                    rgbaBuffer: &rgbaBuffer
-                )
-                do {
-                    let mpImage = try MPImage(
-                        rgbaData: rgbaBuffer,
-                        width: Int(frame.width),
-                        height: Int(frame.height)
-                    )
-                    let result = try landmarker.detect(videoFrame: mpImage, timestampInMilliseconds: tsMs)
-                    if let firstFace = result.faceLandmarks.first {
-                        landmarkBuf.reserveCapacity(firstFace.count)
-                        for lm in firstFace {
-                            landmarkBuf.append(RSLandmark2D(x: lm.x, y: lm.y, z: lm.z))
-                        }
+                if opts.headless {
+                    if let emitted = stepResult.emittedFrame,
+                       lastLogNs == 0 || emitted.hostMonotonicNs &- lastLogNs >= 1_000_000_000 {
+                        lastLogNs = emitted.hostMonotonicNs
+                        let s = pipeline.stats
+                        print(
+                            "emitted=\(s.emittedFrames) cap=\(s.capturedFrames) skip=\(s.skippedForPacing) " +
+                            "dropPose=\(s.droppedOffAxis) warp=\(emitted.warpMode) poseOk=\(emitted.poseOk) " +
+                            "yaw=\(String(format: "%+.1f", emitted.yawDeg)) pitch=\(String(format: "%+.1f", emitted.pitchDeg)) " +
+                            "s3d=\(String(format: "%.3f", emitted.scale3D)) s2d=\(String(format: "%.3f", emitted.scale2D)) " +
+                            "mismatch=\(emitted.timestampDomainMismatch)"
+                        )
+                        fflush(stdout)
                     }
-                    if let firstBS = result.faceBlendshapes.first {
-                        blendshapeBuf.reserveCapacity(firstBS.categories.count)
-                        for cat in firstBS.categories {
-                            var entry = RSBlendshape(name: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0), score: cat.score)
-                            if let cname = cat.categoryName {
-                                let utf8 = Array(cname.utf8.prefix(31))
-                                withUnsafeMutableBytes(of: &entry.name) { raw in
-                                    for (i, b) in utf8.enumerated() {
-                                        raw[i] = b
+                    continue
+                }
+
+                guard let ui = previewUI, let diag = stepResult.diagnostics else { continue }
+
+                var mouthCopy = diag.rawMathResult
+                let cLandmarks = diag.landmarks.map { AvsrLandmark2D(x: $0.x, y: $0.y, z: $0.z) }
+                let cBlendshapes = diag.blendshapes.map { makePreviewBlendshape($0) }
+
+                let key: Int32 = withUnsafePointer(to: &mouthCopy) { mouthPtr in
+                    diag.roi96x96Gray.withUnsafeBufferPointer { r3dBuf in
+                        diag.roi2d96x96Gray.withUnsafeBufferPointer { r2dBuf in
+                            cLandmarks.withUnsafeBufferPointer { lmBuf in
+                                cBlendshapes.withUnsafeBufferPointer { bsBuf in
+                                    let render: (UnsafePointer<UInt8>?) -> Int32 = { maskPtr in
+                                        var input = RSPreviewInput(
+                                            rgb_data: raw.rgbData,
+                                            rgb_stride: Int32(raw.rgbStride),
+                                            z16_data: raw.z16Data,
+                                            z16_stride_bytes: Int32(raw.z16StrideBytes),
+                                            width: Int32(raw.width),
+                                            height: Int32(raw.height),
+                                            depth_scale: raw.depthScale,
+                                            slab_min_m: pipeline.config.slabMinM,
+                                            slab_max_m: pipeline.config.slabMaxM,
+                                            slab_gating_enabled: raw.slabGatingEnabled ? 1 : 0,
+                                            emitter_enabled: raw.emitterEnabled ? 1 : 0,
+                                            foreground_ratio: raw.foregroundRatio,
+                                            mouth: mouthPtr,
+                                            roi_96x96: r3dBuf.baseAddress,
+                                            roi_2d_96x96: r2dBuf.baseAddress,
+                                            plane_sample_mask: maskPtr,
+                                            landmarks: lmBuf.baseAddress,
+                                            num_landmarks: Int32(lmBuf.count),
+                                            blendshapes: bsBuf.baseAddress,
+                                            num_blendshapes: Int32(bsBuf.count),
+                                            capture_fps: diag.captureFps,
+                                            output_fps: diag.outputFps,
+                                            color_timestamp_domain: raw.colorTimestampDomain.rawValue,
+                                            depth_timestamp_domain: raw.depthTimestampDomain.rawValue,
+                                            timestamp_domain_mismatch: raw.timestampDomainMismatch ? 1 : 0,
+                                            pose_gate_enforced: pipeline.config.poseGatePolicy == .dropOffAxis ? 1 : 0,
+                                            imu_valid: raw.imu != nil ? 1 : 0,
+                                            ax: raw.imu?.ax ?? 0,
+                                            ay: raw.imu?.ay ?? 0,
+                                            az: raw.imu?.az ?? 0,
+                                            gx: raw.imu?.gx ?? 0,
+                                            gy: raw.imu?.gy ?? 0,
+                                            gz: raw.imu?.gz ?? 0,
+                                            imu_count: Int32(raw.imu?.count ?? 0)
+                                        )
+                                        return rs_preview_render(ui, &input)
+                                    }
+                                    if let mask = diag.planeSampleMask {
+                                        return mask.withUnsafeBufferPointer { render($0.baseAddress) }
+                                    } else {
+                                        return render(nil)
                                     }
                                 }
                             }
-                            blendshapeBuf.append(entry)
                         }
                     }
-                    if !loggedFaceLock && !landmarkBuf.isEmpty {
-                        loggedFaceLock = true
-                        print("MediaPipe locked: \(landmarkBuf.count) landmarks, \(blendshapeBuf.count) blendshapes")
+                }
+
+                switch key {
+                case Int32(Character("q").asciiValue!), 27:
+                    return
+                case Int32(Character("s").asciiValue!):
+                    pipeline.setSlabGatingEnabled(!pipeline.config.slabGatingEnabled)
+                case Int32(Character("e").asciiValue!):
+                    pipeline.setEmitterEnabled(!pipeline.config.emitterEnabled)
+                case Int32(Character("m").asciiValue!):
+                    rs_preview_toggle_mesh(ui)
+                case Int32(Character("p").asciiValue!):
+                    rs_preview_toggle_plane_mask(ui)
+                case Int32(Character("w").asciiValue!):
+                    var msgBuf = [CChar](repeating: 0, count: 512)
+                    if rs_preview_save_snapshot(ui, &msgBuf, Int32(msgBuf.count)) != 0 {
+                        let msg = msgBuf.withUnsafeBufferPointer { ptr in
+                            ptr.baseAddress.map { String(cString: $0) } ?? ""
+                        }
+                        print(msg)
                         fflush(stdout)
                     }
-                } catch {
-                    fputs("WARN: MediaPipe detect failed: \(error)\n", stderr)
+                default:
+                    break
                 }
-            }
-
-            var key: Int32 = 0
-            let quit = landmarkBuf.withUnsafeBufferPointer { lmPtr in
-                blendshapeBuf.withUnsafeBufferPointer { bsPtr in
-                    rs_cv_process_and_show(
-                        handle,
-                        lmPtr.baseAddress, Int32(lmPtr.count),
-                        bsPtr.baseAddress, Int32(bsPtr.count),
-                        &key
-                    )
-                }
-            }
-            if quit != 0 {
+            } catch {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
                 break
             }
         }

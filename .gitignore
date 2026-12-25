@@ -1,6 +1,6 @@
 .build/
 models/*.task
-Vendor/librealsense/lib/*.dylib
+Vendor/librealsense/
 Vendor/opencv/
 *.png
 .DS_Store

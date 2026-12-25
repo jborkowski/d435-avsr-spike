@@ -1,31 +1,47 @@
-# d435-avsr-spike (Zero-Python Native macOS Spike)
+# d435-avsr-spike
 
-Standalone **zero-Python** macOS Apple Silicon building block combining:
+Modular macOS Apple Silicon Swift/C++20 AVSR mouth-tracking library (`AvsrMouthPipeline`) and optional diagnostic CLI (`D435AvsrSpike`) built on `librealsense2`, `MediaPipeTasksVision 1.5.0`, and minimal OpenCV 4.14.0.
 
-- **Intel RealSense D435i (`librealsense2` v2.59.2 C++20)** — aligned `1280×720` RGB + `848×480` `Z16` depth (above `MinZ = 19.5 cm`), emitter toggle, timestamp domain telemetry (`GLOBAL_TIME` / `SYSTEM_TIME` / `HARDWARE_CLOCK`), and live IMU (`first_motion_sensor()`).
-- **Google `MediaPipeTasksVision 1.5.0`** via SwiftPM `.xcframework` (`FaceLandmarker` in `.video` mode, 478 landmarks + 52 blendshapes, **no Bazel, no Python**).
-- **Minimal OpenCV 4.14.0 C++** (5 modules + native Cocoa HighGUI) via a C-ABI bridge (`CRSOpenCVBridge`): `Z16` foreground slab masking (`0.25–0.75 m`), visor-resilient 3-point lower-face **4-DOF similarity warp** (`cv::estimateAffinePartial2D` on pts `61`, `291`, `4` onto canonical `20words_mean_face` → `256×256` → **`96×96` → `88×88` grayscale AVSR mouth ROI**).
+## Package Targets
 
-## Build & Run
+| Target | Role |
+|---|---|
+| `CAvsrMouthMath` | C++20 geometry engine: `Z16` slab masking + morphological closing + SIMD RGB→RGBA, closed-form 3-point 4-DOF similarity solver, rigid cheek/chin/upper-lip-base 3D plane fit (excluding mouth cavity & nose tip), `110 mm × 110 mm` 3D planar homography frontalization, `88×88` normalized `float32` tensor (`mean=0.421, std=0.165`) |
+| `CRSCapture` | Headless `librealsense2` D435i capture (`emitter=1` default for RGB+Z16), dual color+depth timestamp domain checks, slab-gated RGBA preparation in C++ prior to detection, IMU callback |
+| `AvsrMouthPipeline` | Reusable Swift library (no GUI dependency) exposing `MouthRoiFrame`, `FrameRatePacer` (`25 fps`), `SensorClockTracker`, `RingBuffer`, `PoseGatePolicy`, and runtime emitter/slab toggles |
+| `CRSPreviewUI` | Optional OpenCV HighGUI diagnostic viewer showing RGB + 3D quad + plane sample mask, aligned `Z16` depth, side-by-side `3D Frontal (110mm)` vs `2D Similarity Only` `96×96` crops, clock domain sync status, IMU, and blendshapes |
+| `D435AvsrSpike` | Thin CLI consumer (`--headless`, `--emitter 0|1`, `--no-slab`, `--drop-off-axis`, `--output-fps <fps>`) |
+
+## Build, Test & Run
+
+If Xcode's license has not been accepted, prefix `swift` commands with `DEVELOPER_DIR=/Library/Developer/CommandLineTools`.
 
 ```bash
-mise install   # pins cmake 3.31 for vendored OpenCV
-swift build -c release
+DEVELOPER_DIR=/Library/Developer/CommandLineTools swift test
+DEVELOPER_DIR=/Library/Developer/CommandLineTools swift build -c release
 sudo .build/release/D435AvsrSpike models/face_landmarker.task
 ```
 
-## Controls
+Headless mode (emits periodic stats at `25 fps` without opening a window):
+
+```bash
+sudo .build/release/D435AvsrSpike --headless --drop-off-axis models/face_landmarker.task
+```
+
+## Preview Controls
 
 | Key | Action |
 |---|---|
 | `q` / ESC | Quit |
-| `m` | Toggle full 478-pt face mesh |
-| `s` | Toggle `0.25–0.75 m` Z16 depth slab masking |
-| `e` | Toggle IR projector emitter (`0` / `1`) |
-| `w` | Save clean `96×96` grayscale mouth ROI + full UI PNG |
+| `s` | Toggle `Z16` foreground slab gating applied before MediaPipe detection |
+| `e` | Toggle IR projector emitter (`1` / `0`) |
+| `p` | Toggle rigid cheek/chin plane-sample mask overlay |
+| `m` | Toggle full 478-point face mesh |
+| `w` | Save `mouth_3d_96x96_*.png`, `mouth_2d_96x96_*.png`, and `preview_frame_*.png` |
 
-## Vendored Dependencies (gitignored)
+## Local Dependencies (gitignored)
 
-- `Vendor/librealsense/` — headers + `librealsense2.2.59.2.dylib` from `jborkowski/librealsense@fix-macos-build-d435`
-- `Vendor/opencv/` — minimal OpenCV 4.14.0 (`core,imgproc,imgcodecs,highgui,calib3d`, Cocoa HighGUI, no Qt/VTK/FFmpeg)
-- `models/face_landmarker.task` — official MediaPipe float16 FaceLandmarker bundle
+Place prebuilt local artifacts under:
+- `Vendor/librealsense/` — `include/` and `lib/librealsense2*.dylib`
+- `Vendor/opencv/` — `include/opencv4/` and `lib/libopencv_*.dylib` (`core,imgproc,imgcodecs,highgui,calib3d`)
+- `models/face_landmarker.task` — MediaPipe FaceLandmarker model bundle
